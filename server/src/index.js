@@ -23,6 +23,17 @@ const upload = multer({
 });
 
 const app = express();
+
+// 同源工作台。只公开运行所需文件，排除服务端目录、Git、存档及本机配置。
+const root = require('path').resolve(__dirname, '../..');
+for (const dir of ['studio', 'assets', 'vendor']) {
+  app.use('/' + dir, express.static(require('path').join(root, dir), {index:false, dotfiles:'deny'}));
+}
+const entries=['index.html','editor.html','share.html','app.js','styles.css','ai-draft-client.js','cloud-client.js','wall-workbench.js','zip-store.js','demo-openings.png','test-floorplan.png'];
+for (const file of entries) {
+  app.get('/'+file, (_req, res)=>res.sendFile(file,{root}));
+}
+app.get('/', (_req,res)=>res.sendFile('index.html',{root}));
 app.use(cors({
   origin: CORS_ORIGIN === '*' ? true : CORS_ORIGIN.split(',').map(s => s.trim()),
   exposedHeaders: ['X-Job-Id'],
@@ -37,11 +48,15 @@ function auth(req, res, next) {
   return res.status(401).json({ error: { code: 'UNAUTHORIZED', message: 'Invalid or missing API key' } });
 }
 
+require('./designer').mount(app, auth);
+require('./annotations').mount(app, auth, express.raw);
+
 app.get('/health', (_req, res) => {
   const { preferredEngine } = require('./engine');
   const semanticPost = require('./engine/semanticPost');
   res.json({
     ok: true,
+    app: 'floorplan-studio',
     engine: ENGINE_ID,
     preferred: preferredEngine(),
     external: !!(process.env.EXTERNAL_VECTORIZE_URL || '').trim(),
@@ -155,7 +170,9 @@ app.get('/v1/projects/:id/meta', (req, res) => {
 });
 
 app.use((err, _req, res, _next) => {
-  console.error('[api]', err);
+  if (err.type==='entity.too.large')return res.status(413).json({error:'文件超过大小限制'});
+  if (err.type==='entity.parse.failed')return res.status(400).json({error:'无法解析请求'});
+  console.error('[api]', err.code||err.name);
   res.status(500).json({ error: { code: 'INTERNAL', message: err.message || 'internal error' } });
 });
 

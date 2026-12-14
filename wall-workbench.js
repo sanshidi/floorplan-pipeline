@@ -318,116 +318,161 @@
     return touched;
   }
 
-  /**
-   * 轴对齐 / 斜墙 → 简易房间检测（栅格洪水填充）
-   * 斜墙按厚度多边形涂进栅格，不再 silently 正交化。
-   */
-  function findRoomsFromWalls(walls, opts) {
-    opts = opts || {};
-    const cell = opts.cell || 200;
-    const minArea = opts.minAreaM2 != null ? opts.minAreaM2 : 1.5;
-    const mat = opts.defaultMat || 'wood';
-    if (!walls || !walls.length) return [];
+  function containsPoint(poly, x, y) {
+    let inside = false;
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+      const [px, py] = poly[i], [qx, qy] = poly[j];
+      if ((py > y) !== (qy > y) && x < px + (qx - px) * (y - py) / (qy - py)) inside = !inside;
+    }
+    return inside;
+  }
 
-    const bb = bboxOfWalls(walls);
-    const cols = Math.max(4, Math.ceil(bb.w / cell));
-    const rows = Math.max(4, Math.ceil(bb.h / cell));
-    const G = new Uint8Array(cols * rows);
-    const ix = (x) => Math.max(0, Math.min(cols - 1, Math.floor((x - bb.x) / cell)));
-    const iy = (y) => Math.max(0, Math.min(rows - 1, Math.floor((y - bb.y) / cell)));
-    const at = (c, r) => r * cols + c;
-
-    function paintSeg(a, b, halfCells) {
-      const steps = Math.max(1, Math.ceil(Math.hypot(b.x - a.x, b.y - a.y) / (cell * 0.4)));
-      for (let s = 0; s <= steps; s++) {
-        const t = s / steps;
-        const x = a.x + (b.x - a.x) * t;
-        const y = a.y + (b.y - a.y) * t;
-        const c0 = ix(x), r0 = iy(y);
-        for (let dr = -halfCells; dr <= halfCells; dr++) {
-          for (let dc = -halfCells; dc <= halfCells; dc++) {
-            const c = c0 + dc, r = r0 + dr;
-            if (c < 0 || r < 0 || c >= cols || r >= rows) continue;
-            G[at(c, r)] = 1;
-          }
-        }
+  // 正交中心线精确共端点时补足转角的墙厚，避免内角处留下四分之一墙厚的假地面。
+  // 只延伸横墙副本，保持原始墙号、端点、已知长度和可编辑性。
+  function joinedWalls(walls) {
+    const ends=new Map(), key=(x,y)=>Math.round(x*100)+','+Math.round(y*100);
+    for(const w of walls) {
+      if(!isCenterlineWall(w)||Math.abs(w[0]-w[2])>.01||Math.abs(w[1]-w[3])<1)continue;
+      for(const i of [0,2]) {
+        const id=key(w[i],w[i+1]);
+        ends.set(id,Math.max(ends.get(id)||0,w[5]/2));
       }
     }
+    return walls.map(w=>{
+      if(!isCenterlineWall(w)||Math.abs(w[1]-w[3])>.01||Math.abs(w[0]-w[2])<1)return w;
+      const direction=Math.sign(w[2]-w[0]);
+      const start=ends.get(key(w[0],w[1]))||0,end=ends.get(key(w[2],w[3]))||0;
+      if(!start&&!end)return w;
+      const copy=w.slice();copy[0]-=direction*start;copy[2]+=direction*end;
+      return copy;
+    });
+  }
 
-    walls.forEach(w => {
-      const cl = wallCenterline(w);
-      const half = Math.max(0, Math.ceil((wallThickOf(w) / 2) / cell));
-      paintSeg(cl.a, cl.b, half);
-      // 也把四边形顶点连边涂一遍，减少斜墙缝隙
-      const poly = wallPolygon(w);
-      for (let i = 0; i < poly.length; i++) {
-        const p = poly[i], q = poly[(i + 1) % poly.length];
-        paintSeg({ x: p[0], y: p[1] }, { x: q[0], y: q[1] }, 0);
+  // 从已经标定的中心线查找同轴墙段之间的真实缺口。只取相邻、端点相向的墙，
+  // 排除错层平行墙、既有门窗和贯穿墙。框宽是图上缺口，入户门必须由人指出。
+  function doorGaps(walls,existing=[]){
+    if(!walls?.length||walls.length>500)return [];
+    const bands=[];
+    for(const w of walls){
+      const {a,b}=wallCenterline(w);
+      const vertical=Math.abs(a.x-b.x)<1;
+      if(!vertical&&Math.abs(a.y-b.y)>1)continue;
+      const side=vertical?a.x:a.y;
+      const from=vertical?a.y:a.x,to=vertical?b.y:b.x,thick=wallThickOf(w);
+      if(Math.abs(to-from)<250)continue;
+      let row=bands.find(r=>r.vertical===vertical&&Math.abs(r.side-side)<=Math.min(55,thick*.26));
+      if(!row){row={vertical,side,spans:[]};bands.push(row);}
+      row.spans.push({start:Math.min(from,to),end:Math.max(from,to),thick,side});
+    }
+    const result=[];
+    for(const {vertical,spans} of bands){
+      spans.sort((a,b)=>a.start-b.start);
+      let prev=spans[0];
+      for(const cur of spans.slice(1)){
+        const len=cur.start-prev.end;
+        if(len>=660&&len<=1320){
+          const side=(cur.side+prev.side)/2,half=(cur.thick+prev.thick)/4;
+          const [x,y]=vertical?[side,prev.end]:[prev.end,side];
+          const rect=vertical?[x-half,y,x+half,y+len]:[x,y-half,x+len,y+half];
+          const blocks=[...walls.map(wallAABB),...existing.map(o=>o.rect||o),...result.map(o=>o.rect)];
+          if(!blocks.some(([a,b,c,d])=>a<rect[2]-40&&b<rect[3]-40&&c>rect[0]+40&&d>rect[1]+40)){
+            result.push({name:'待核门洞',entry:false,rect,h:[x,y],len,
+              c:vertical?[0,1]:[1,0],o:vertical?[1,0]:[0,1],_heuristic:true});
+          }
+        }
+        if(cur.end>prev.end)prev=cur;
+        if(result.length>=24)return result;
+      }
+    }
+    return result;
+  }
+
+  // 正交墙以每条墙的实际边为网格线，避免 200mm 粗栅格吃掉净面积。
+  // 斜墙与过密的线稿使用有上限的细栅格。两条路径都沿连通域的轮廓取点。
+  function findRoomsFromWalls(walls, opts = {}) {
+    if (!walls?.length) return [];
+    const solids = joinedWalls(walls).concat((opts.openings || []).map(o => o.rect || o));
+    const rects = solids.map(wallAABB);
+    const box = bboxOfWalls(solids);
+    const ortho = solids.length <= 300 && solids.every(w => {
+      const { a, b } = wallCenterline(w);
+      return Math.abs(a.x - b.x) < .01 || Math.abs(a.y - b.y) < .01;
+    });
+    const cell = Math.max(opts.cell || 25, Math.max(box.w, box.h) / 640);
+    const coord = n => Math.round(n * 100) / 100;
+    function axis(start, size, i) {
+      if (!ortho) return Array.from({length: Math.ceil(size / cell) + 1}, (_, k) => start + k * cell);
+      return [...new Set([start, start + size, ...rects.flatMap(r => [r[i], r[i + 2]])].map(coord))].sort((a, b) => a - b);
+    }
+    const xs = axis(box.x, box.w, 0), ys = axis(box.y, box.h, 1);
+    const w = xs.length - 1, h = ys.length - 1;
+    const cells = new Int32Array(w * h);
+    const mid = (arr, i) => (arr[i] + arr[i + 1]) / 2;
+    solids.forEach((wall, i) => {
+      const [x0, y0, x1, y1] = rects[i];
+      const xlo = ortho ? xs.indexOf(coord(x0)) : Math.floor((x0 - box.x) / cell);
+      const xhi = ortho ? xs.indexOf(coord(x1)) : Math.ceil((x1 - box.x) / cell);
+      const ylo = ortho ? ys.indexOf(coord(y0)) : Math.floor((y0 - box.y) / cell);
+      const yhi = ortho ? ys.indexOf(coord(y1)) : Math.ceil((y1 - box.y) / cell);
+      const poly = wallPolygon(wall);
+      for (let y = ylo; y < yhi; y++) {
+        if (ortho) cells.fill(-1, y * w + xlo, y * w + xhi);
+        else for (let x = xlo; x < xhi; x++) {
+          if (containsPoint(poly, mid(xs, x), mid(ys, y))) cells[y * w + x] = -1;
+        }
       }
     });
 
-    const outside = 255;
-    const stack = [];
-    function pushOut(c, r) {
-      if (c < 0 || r < 0 || c >= cols || r >= rows) return;
-      const i = at(c, r);
-      if (G[i] !== 0) return;
-      G[i] = outside;
-      stack.push(c, r);
-    }
-    for (let c = 0; c < cols; c++) { pushOut(c, 0); pushOut(c, rows - 1); }
-    for (let r = 0; r < rows; r++) { pushOut(0, r); pushOut(cols - 1, r); }
-    while (stack.length) {
-      const r = stack.pop(), c = stack.pop();
-      pushOut(c + 1, r); pushOut(c - 1, r); pushOut(c, r + 1); pushOut(c, r - 1);
-    }
-
     const rooms = [];
-    let mark = 2;
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        if (G[at(c, r)] !== 0) continue;
-        const cells = [];
-        const st = [c, r];
-        G[at(c, r)] = mark;
-        while (st.length) {
-          const yy = st.pop(), xx = st.pop();
-          cells.push([xx, yy]);
-          [[1, 0], [-1, 0], [0, 1], [0, -1]].forEach(([dx, dy]) => {
-            const nc = xx + dx, nr = yy + dy;
-            if (nc < 0 || nr < 0 || nc >= cols || nr >= rows) return;
-            const i = at(nc, nr);
-            if (G[i] === 0) { G[i] = mark; st.push(nc, nr); }
-          });
-        }
-        mark++;
-        if (cells.length < 4) continue;
-        let minC = Infinity, minR = Infinity, maxC = -Infinity, maxR = -Infinity;
-        cells.forEach(([cc, rr]) => {
-          minC = Math.min(minC, cc); maxC = Math.max(maxC, cc);
-          minR = Math.min(minR, rr); maxR = Math.max(maxR, rr);
-        });
-        const x0 = bb.x + minC * cell;
-        const y0 = bb.y + minR * cell;
-        const x1 = bb.x + (maxC + 1) * cell;
-        const y1 = bb.y + (maxR + 1) * cell;
-        const poly = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
-        const area = polyAreaM2(poly);
-        if (area < minArea) continue;
-        const id = 'room' + rooms.length;
-        const name = '房间 ' + (rooms.length + 1);
-        rooms.push({ id, name, poly, mat, at: centroid(poly), counted: true });
+    let mark = 0;
+    for (let start = 0; start < cells.length; start++) {
+      if (cells[start]) continue;
+      const region = [start];
+      cells[start] = ++mark;
+      let outside = false;
+      const visit = k => { if (cells[k] === 0) { cells[k] = mark; region.push(k); } };
+      for (let i = 0; i < region.length; i++) {
+        const k = region[i], x = k % w, y = Math.floor(k / w);
+        if (!x || x === w - 1 || !y || y === h - 1) outside = true;
+        if (x) visit(k - 1);
+        if (x < w - 1) visit(k + 1);
+        if (y) visit(k - w);
+        if (y < h - 1) visit(k + w);
       }
-    }
-
-    if (!rooms.length) {
-      const inner = {
-        x: bb.x + 400, y: bb.y + 400,
-        w: Math.max(1000, bb.w - 800), h: Math.max(1000, bb.h - 800)
-      };
-      const poly = [[inner.x, inner.y], [inner.x + inner.w, inner.y],
-        [inner.x + inner.w, inner.y + inner.h], [inner.x, inner.y + inner.h]];
-      rooms.push({ id: 'custom1', name: '自定义空间', poly, mat, at: centroid(poly), counted: true });
+      if (outside) continue;
+      // 从最上方的左端点沿内边界顺时针走一圈；只在转向时保留顶点。
+      const stride = w + 1, edges = new Map();
+      for (const k of region) {
+        const v = k + Math.floor(k / w);
+        if (cells[k - w] !== mark) edges.set(v, v + 1);
+        if (cells[k + 1] !== mark) edges.set(v + 1, v + 1 + stride);
+        if (cells[k + w] !== mark) edges.set(v + stride + 1, v + stride);
+        if (cells[k - 1] !== mark) edges.set(v + stride, v);
+      }
+      const origin = start + Math.floor(start / w);
+      let v = origin, direction = 0;
+      const poly = [];
+      do {
+        const next = edges.get(v);
+        if (next == null) break;
+        if (next - v !== direction) poly.push([xs[v % stride], ys[Math.floor(v / stride)]]);
+        direction = next - v;
+        edges.delete(v);
+        v = next;
+      } while (v !== origin);
+      if (v !== origin || poly.length < 3 || polyAreaM2(poly) < (opts.minAreaM2 ?? 1)) continue;
+      let at = centroid(poly);
+      if (!containsPoint(poly, ...at)) {
+        let best = Infinity, anchor = at;
+        for (const k of region) {
+          const x = k % w, y = Math.floor(k / w);
+          const distance = Math.hypot(mid(xs,x) - at[0], mid(ys,y) - at[1]);
+          if (distance < best) { best = distance; anchor = [mid(xs,x), mid(ys,y)]; }
+        }
+        at = anchor;
+      }
+      rooms.push({id:'room' + rooms.length, name:'房间 ' + (rooms.length + 1),
+        poly, at, mat:opts.defaultMat || 'wood', counted:true});
     }
     return rooms;
   }
@@ -508,6 +553,29 @@
   /**
    * 在墙上放置门：默认净宽 900mm。斜墙时沿中心线方向开洞。
    */
+  // 门窗是独立图元。绘图时切分正交墙体，原始墙线保持闭合供识房使用。
+  function splitAtOpenings(wall,openings){
+    const {a,b}=wallCenterline(wall),dx=b.x-a.x,dy=b.y-a.y;
+    if(Math.abs(dx)>.01&&Math.abs(dy)>.01)return [wall];
+    const horizontal=Math.abs(dx)>Math.abs(dy);
+    const axis=horizontal?0:1,cross=1-axis;
+    const line=horizontal?a.y:a.x,thickness=wallThickOf(wall);
+    const bounds=wallAABB(wall);
+    let runs=[[bounds[axis],bounds[axis+2]]];
+    for(const opening of openings){
+      const v=opening.rect||opening,lo=v[axis],hi=v[axis+2];
+      if(hi-lo<=(v[cross+2]-v[cross])||Math.abs((v[cross]+v[cross+2])/2-line)>thickness*.38)continue;
+      runs=runs.flatMap(([start,end])=>{
+        if(hi<=start||lo>=end)return [[start,end]];
+        return [[start,lo],[hi,end]].filter(([x,y])=>y-x>1);
+      });
+    }
+    if(runs.length===1&&runs[0][0]===bounds[axis]&&runs[0][1]===bounds[axis+2])return [wall];
+    return runs.map(([start,end])=>horizontal?[start,line,end,line,wallKind(wall),thickness]:
+      [line,start,line,end,wallKind(wall),thickness]);
+  }
+
+
   function makeDoorOnWall(wall, pt, asEntry) {
     const cl = wallCenterline(wall);
     const dx = cl.b.x - cl.a.x, dy = cl.b.y - cl.a.y;
@@ -751,12 +819,12 @@
     scaleRect4, scaleWins, scaleDoors, scaleSlides, scalePlacement,
     wallFromSegment, orthoSnap, angleSnapPoint,
     isCenterlineWall, wallThickOf, wallCenterline, wallPolygon, wallAABB, wallKind,
-    centroid, polyAreaM2, bboxOfWalls,
+    centroid, containsPoint, polyAreaM2, bboxOfWalls,
     findRoomsFromWalls, refPlacement,
     distToWall, findWallIndex, findWallCorner, moveSharedCorner,
     alignWallsOrtho, findOpeningAt,
     wallIsHorizontal, wallSegLen,
-    makeDoorOnWall, makeWinOnWall,
+    makeDoorOnWall, makeWinOnWall, splitAtOpenings, joinedWalls, doorGaps,
     packGeometry, unpackGeometry
   };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -1,560 +1,993 @@
-/* 户型生成工作台 — 向导逻辑（纯前端） */
-(() => {
-  const STORE = 'floorplan-pipeline-v1';
-  const STEPS = [
-    { id: 'upload', n: '1', t: '上传图纸' },
-    { id: 'rooms', n: '2', t: '起步方式' },
-    { id: 'materials', n: '3', t: '选材质' },
-    { id: 'design', n: '4', t: '临摹设计' },
-    { id: 'export', n: '5', t: '造价导出' },
-  ];
-
-  // floorplan-3d 样板房间（与 editor 内 ROOMS 对齐）
-  const ROOM_OPTIONS = [
-    { id: 'master', name: '主卧室' },
-    { id: 'mbath', name: '主卫浴' },
-    { id: 'kid', name: '小孩房' },
-    { id: 'gbath', name: '客卫浴' },
-    { id: 'laundry', name: '洗衣阳台' },
-    { id: 'child', name: '子女房' },
-    { id: 'kitchen', name: '厨房' },
-    { id: 'dining', name: '餐厅' },
-    { id: 'hall', name: '过道' },
-    { id: 'living', name: '客厅' },
-    { id: 'balcony', name: '休闲阳台' },
-  ];
-
-  // OpenPlan3D + floorplan-3d 地面（id 与 editor MATS 一致）
-  const FLOOR_MATS = [
-    { id: 'wood', name: '橡木地板', sw: '#d8b88a', price: 320, src: 'floorplan-3d' },
-    { id: 'walnut', name: '胡桃木地板', sw: '#9b7250', price: 380, src: 'floorplan-3d' },
-    { id: 'bamboo', name: '竹地板', sw: '#e6d3a7', price: 280, src: 'OpenPlan3D' },
-    { id: 'laminate', name: '强化复合地板', sw: '#b8a082', price: 180, src: 'OpenPlan3D' },
-    { id: 'tile800', name: '800 地砖', sw: '#ebe6dc', price: 220, src: 'floorplan-3d' },
-    { id: 'tile600', name: '600 地砖', sw: '#dfe3e1', price: 160, src: 'floorplan-3d' },
-    { id: 'whiteTile', name: '白瓷砖', sw: '#f8f8f8', price: 150, src: 'OpenPlan3D' },
-    { id: 'grayTile', name: '灰瓷砖', sw: '#d4cfc9', price: 150, src: 'OpenPlan3D' },
-    { id: 'porcelain', name: '抛光瓷砖', sw: '#f5f5f5', price: 260, src: 'OpenPlan3D' },
-    { id: 'marble', name: '大理石', sw: '#f1eee8', price: 650, src: 'floorplan-3d' },
-    { id: 'whiteMarble', name: '白大理石', sw: '#f8f6f0', price: 720, src: 'OpenPlan3D' },
-    { id: 'darkMarble', name: '深色大理石', sw: '#4a4a4a', price: 780, src: 'OpenPlan3D' },
-    { id: 'terrazzo', name: '水磨石', sw: '#e6dfd3', price: 280, src: 'floorplan-3d' },
-    { id: 'antislip', name: '300 防滑砖', sw: '#d3d8d4', price: 140, src: 'floorplan-3d' },
-    { id: 'carpet', name: '满铺地毯', sw: '#c9c3d3', price: 200, src: 'floorplan-3d' },
-    { id: 'beigeCarpet', name: '米色地毯', sw: '#d2b48c', price: 190, src: 'OpenPlan3D' },
-    { id: 'grayCarpet', name: '灰色地毯', sw: '#a8a29e', price: 190, src: 'OpenPlan3D' },
-    { id: 'concrete', name: '混凝土', sw: '#9ca3af', price: 120, src: 'OpenPlan3D' },
-    { id: 'slate', name: '石板', sw: '#708090', price: 340, src: 'OpenPlan3D' },
-    { id: 'vinyl', name: '乙烯基地板', sw: '#c4a882', price: 110, src: 'OpenPlan3D' },
-    { id: 'solid', name: '纯色地面', sw: '#e8e4dc', price: 80, src: 'OpenPlan3D' },
-  ];
-
-  const WALL_FINISHES = [
-    { id: 'white', name: '白色墙漆', color: '#ffffff' },
-    { id: 'cream', name: '奶油色', color: '#fffdd0' },
-    { id: 'warm-white', name: '暖白', color: '#faf7f2' },
-    { id: 'light-gray', name: '浅灰', color: '#d1d5db' },
-    { id: 'medium-gray', name: '中灰', color: '#9ca3af' },
-    { id: 'charcoal', name: '炭灰', color: '#374151' },
-    { id: 'navy-blue', name: '藏青', color: '#1e3a8a' },
-    { id: 'light-blue', name: '浅蓝', color: '#dbeafe' },
-    { id: 'sage-green', name: '鼠尾草绿', color: '#d4e2d4' },
-    { id: 'olive', name: '橄榄绿', color: '#a3a058' },
-    { id: 'terracotta', name: '陶土色', color: '#d2691e' },
-    { id: 'blush-pink', name: '腮红粉', color: '#f4c2c2' },
-    { id: 'lavender', name: '薰衣草紫', color: '#e6e6fa' },
-    { id: 'butter-yellow', name: '黄油黄', color: '#fff8dc' },
-    { id: 'taupe', name: '灰褐', color: '#b8a082' },
-    { id: 'red-brick', name: '红砖', color: '#8B4513' },
-    { id: 'exposed-brick', name: '裸砖', color: '#A0522D' },
-    { id: 'stone', name: '石材墙', color: '#808080' },
-    { id: 'wood-panel', name: '木饰面', color: '#8B6914' },
-    { id: 'concrete-block', name: '混凝土砌块', color: '#999999' },
-    { id: 'subway-tile', name: '地铁砖', color: '#F0F0F0' },
-  ];
-
-  const defaultState = () => ({
-    version: 1,
-    step: 'upload',
-    createdAt: new Date().toISOString(),
-    updatedAt: new Date().toISOString(),
-    imageDataUrl: null,
-    imageName: null,
-    imageSize: null,
-    refOpacity: 35,
-    refVisible: true,
-    template: 'sample-3br',
-    selectedRooms: ROOM_OPTIONS.map(r => r.id),
-    floorMat: 'wood',
-    wallFinish: 'warm-white',
-    clearFurniture: false,
-    applyOnOpen: false,
-    startMode: 'trace', // trace | template — 有图时默认临摹
+/* 间序 · 对话和直接操作共用项目、撤销栈和持久化服务。 */
+'use strict';
+let jobId=0, pending=false, engineModel='', stylePage=0, choiceFollow=null, resumeProject=false;
+const layerNames={layout:'平面布置',electric:'电路需求',hard:'硬装选材',soft:'软装布置','3d':'空间预览'};
+const modal=$('#modal');
+const DIALOG_BUTTON=`<button class="icon-btn" data-action="close" aria-label="关闭窗口">${icon('x')}</button>`;
+function dialog(title,html,wide=false){
+  modal.className=wide?'large':'';
+  $('#modalBody').innerHTML=`<header class="dialog-head"><h2 id="modalTitle">${esc(title)}</h2>${DIALOG_BUTTON}</header>${html}`;
+  if(!modal.open)modal.showModal();
+}
+function closeDialog(){if(modal.open)modal.close();}
+modal.addEventListener('close',()=>{if(!modal.open)$('#modalBody').replaceChildren();});
+modal.addEventListener('click',e=>{if(e.target===modal)modal.close();});
+const actionBtn=(name,label,ic='',css='btn outline')=>`<button class="${css}" data-action="${name}">${ic?icon(ic):''}${esc(label)}</button>`;
+function showAssistant(){
+  document.body.classList.remove('no-chat');
+  $('#sheetToggle').setAttribute('aria-expanded',String(document.body.classList.contains('big-chat')));
+}
+function syncWorkspace(){
+  const layer=is3D()?'3d':currentLayer;
+  $('#stage').dataset.layer=layer;
+  $('#stage').classList.toggle('preview',!!preview);
+  all('#viewSeg [data-view]').forEach(el=>{
+    el.classList.toggle('on',el.dataset.view===layer);
+    el.setAttribute('aria-pressed',el.dataset.view===layer);
   });
-
-  function load() {
-    try {
-      const raw = localStorage.getItem(STORE);
-      if (!raw) return defaultState();
-      return Object.assign(defaultState(), JSON.parse(raw));
-    } catch (e) {
-      return defaultState();
-    }
-  }
-
-  function save(patch) {
-    const next = Object.assign(load(), patch || {}, { updatedAt: new Date().toISOString() });
-    localStorage.setItem(STORE, JSON.stringify(next));
-    return next;
-  }
-
-  let state = load();
-
-  const $ = (s, root = document) => root.querySelector(s);
-  const $$ = (s, root = document) => [...root.querySelectorAll(s)];
-
-  function renderNav() {
-    const nav = $('#stepNav');
-    nav.innerHTML = STEPS.map(s => `
-      <button type="button" class="step-tab ${state.step === s.id ? 'active' : ''}" data-goto="${s.id}">
-        <span class="n">${s.n}</span><span class="t">${s.t}</span>
-      </button>`).join('');
-  }
-
-  function showStep(id) {
-    if (!STEPS.some(s => s.id === id)) id = 'upload';
-    state = save({ step: id });
-    $$('[data-panel]').forEach(p => p.classList.toggle('hidden', p.dataset.panel !== id));
-    renderNav();
-    if (id === 'export') renderExport();
-    if (id === 'design') {
-      // auto-load editor once when entering
-      const frame = $('#editorFrame');
-      if (frame && (!frame.src || frame.src === 'about:blank' || frame.dataset.loaded !== '1')) {
-        openEditor(false);
-      }
-    }
-    history.replaceState(null, '', '#' + id);
-  }
-
-  function renderTemplates() {
-    const mode = state.startMode || (state.imageDataUrl ? 'trace' : 'template');
-    $('#templateCards').innerHTML = `
-      <label class="card ${mode === 'trace' ? 'on' : ''}">
-        <input type="radio" name="startMode" value="trace" ${mode === 'trace' ? 'checked' : ''}>
-        <div class="title">按我的图临摹</div>
-        <div class="desc">进入设计器后清空样板墙，对着你的底图标定、画墙、放门窗。上传图纸时推荐此项。</div>
-        <span class="tag">推荐 · 有图纸</span>
-      </label>
-      <label class="card ${mode === 'template' ? 'on' : ''}">
-        <input type="radio" name="startMode" value="template" ${mode === 'template' ? 'checked' : ''}>
-        <div class="title">从样板开始</div>
-        <div class="desc">加载内置三居室墙体 / 门窗，可试用布置与 3D；也可再改成与图纸一致。</div>
-        <span class="tag">可拆非承重墙</span>
-      </label>`;
-  }
-
-  function renderRooms() {
-    const set = new Set(state.selectedRooms || []);
-    $('#roomChips').innerHTML = ROOM_OPTIONS.map(r => `
-      <button type="button" class="chip ${set.has(r.id) ? 'on' : ''}" data-room="${r.id}">${r.name}</button>
-    `).join('');
-  }
-
-  function renderMats() {
-    $('#floorChips').innerHTML = FLOOR_MATS.map(m => `
-      <button type="button" class="chip ${state.floorMat === m.id ? 'on' : ''}" data-floor="${m.id}" title="约 ¥${m.price}/m²（含损耗另计）">
-        <span class="swatch" style="background:${m.sw}"></span>${m.name}
-        <span class="meta">¥${m.price}</span>
-      </button>`).join('');
-    $('#wallChips').innerHTML = WALL_FINISHES.map(w => `
-      <button type="button" class="chip ${state.wallFinish === w.id ? 'on' : ''}" data-wall="${w.id}">
-        <span class="swatch" style="background:${w.color}"></span>${w.name}
-      </button>`).join('');
-    $('#clearFurniture').checked = !!state.clearFurniture;
-  }
-
-  function renderUpload() {
-    const box = $('#previewBox');
-    const skip = $('#skipUploadRow');
-    if (state.imageDataUrl) {
-      box.classList.remove('hidden');
-      skip.classList.add('hidden');
-      $('#previewImg').src = state.imageDataUrl;
-      const kb = state.imageSize ? (state.imageSize / 1024).toFixed(1) + ' KB' : '';
-      $('#previewMeta').innerHTML = `<div><strong>${state.imageName || '已上传'}</strong></div><div>${kb}</div><div class="meta">已保存在本机浏览器</div>`;
-    } else {
-      box.classList.add('hidden');
-      skip.classList.remove('hidden');
-    }
-  }
-
-  function renderExport() {
-    state = load();
-    let design = null;
-    try { design = JSON.parse(localStorage.getItem('huxing-design-v1')); } catch (e) {}
-    const floor = FLOOR_MATS.find(m => m.id === state.floorMat);
-    const wall = WALL_FINISHES.find(w => w.id === state.wallFinish);
-    const furnCount = design?.furniture?.length ?? '—';
-    const geom = design?.geometry;
-    const geomSrc = geom?.source === 'custom' ? '自建临摹' : (geom ? '内置样板' : (state.geomSource === 'custom' ? '自建临摹' : '样板 / 未保存'));
-    const roomN = Array.isArray(geom?.rooms) ? geom.rooms.length : (state.selectedRooms || []).length;
-    const cal = geom?.calib?.realMm ? ('已标定') : (state.scaleCalib?.realMm ? '已标定' : '未标定');
-    const title = design?.title || '—';
-    $('#jobStats').innerHTML = `
-      <div class="stat"><div class="k">方案名称</div><div class="v">${esc(title)}</div></div>
-      <div class="stat"><div class="k">户型图</div><div class="v">${esc(state.imageName || '未上传（仅样板）')}</div></div>
-      <div class="stat"><div class="k">墙体</div><div class="v">${geomSrc}</div></div>
-      <div class="stat"><div class="k">比例</div><div class="v">${cal}</div></div>
-      <div class="stat"><div class="k">房间数</div><div class="v">${roomN}</div></div>
-      <div class="stat"><div class="k">默认地面</div><div class="v">${floor ? floor.name : '—'}</div></div>
-      <div class="stat"><div class="k">墙面</div><div class="v">${wall ? wall.name : '—'}</div></div>
-      <div class="stat"><div class="k">家具件数</div><div class="v">${furnCount}</div></div>
-      <div class="stat"><div class="k">地面估价合计</div><div class="v">${state.flooringEstimate != null ? '¥' + Number(state.flooringEstimate).toLocaleString() : '请在设计器点「完成并导出」'}</div></div>
-      <div class="stat"><div class="k">最近更新</div><div class="v">${fmtTime(state.updatedAt)}</div></div>
-    `;
-    // 明细：优先用设计器写出的 breakdown；否则按房间材质汇总
-    let rows = Array.isArray(state.flooringBreakdown) ? state.flooringBreakdown.slice() : [];
-    if (!rows.length && geom?.rooms && design?.rooms) {
-      const map = {};
-      geom.rooms.forEach(r => {
-        if (r.counted === false) return;
-        const mid = (design.rooms[r.id] && design.rooms[r.id].mat) || r.mat || state.floorMat || 'wood';
-        const mat = FLOOR_MATS.find(m => m.id === mid) || { id: mid, name: mid, price: 0 };
-        const poly = r.poly || [];
-        let a = 0;
-        for (let i = 0; i < poly.length; i++) {
-          const p = poly[i], q = poly[(i + 1) % poly.length];
-          a += p[0] * q[1] - q[0] * p[1];
-        }
-        a = Math.abs(a) / 2 / 1e6;
-        if (!map[mid]) map[mid] = { id: mid, name: mat.name, price: mat.price, area: 0, cost: 0 };
-        map[mid].area += a;
-        map[mid].cost += a * mat.price * 1.05;
-      });
-      rows = Object.values(map).map(x => ({
-        id: x.id, name: x.name, price: x.price,
-        area: Math.round(x.area * 100) / 100,
-        cost: Math.round(x.cost)
-      }));
-    }
-    const box = $('#floorBreakdown');
-    if (box) {
-      if (!rows.length) {
-        box.innerHTML = '<p class="meta">暂无明细。请在设计器完成识别房间后点「完成并导出」。</p>';
-      } else {
-        box.innerHTML = `<table class="cap"><thead><tr><th>地面材质</th><th>面积 m²</th><th>单价</th><th>小计（含 5% 损耗）</th></tr></thead><tbody>` +
-          rows.map(r => `<tr><td>${esc(r.name)}</td><td>${r.area}</td><td>¥${r.price}/m²</td><td>¥${Number(r.cost).toLocaleString()}</td></tr>`).join('') +
-          `</tbody></table>`;
-      }
-    }
-    // 备份摘要用中文键；完整原始数据放在「技术存档」里，不挡主界面
-    const pipePublic = Object.assign({}, state);
-    delete pipePublic.imageDataUrl; // 预览图体积大，仍只留在本机浏览器
-    const friendly = {
-      '方案名称': title,
-      '户型图文件': state.imageName || '未上传',
-      '墙体来源': geomSrc,
-      '比例标定': cal,
-      '房间数': roomN,
-      '默认地面': floor ? floor.name : '—',
-      '墙面': wall ? wall.name : '—',
-      '家具件数': design?.furniture?.length || 0,
-      '地面估价合计': state.flooringEstimate != null ? state.flooringEstimate : null,
-      '地面明细': rows.map(r => ({
-        '材质': r.name,
-        '面积（㎡）': r.area,
-        '单价': r.price,
-        '小计': r.cost,
-      })),
-      '最近更新': state.updatedAt || null,
-    };
-    const tech = {
-      pipeline: pipePublic,
-      designSummary: design ? {
-        title: design.title,
-        furnitureCount: design.furniture?.length || 0,
-        wallFinish: design.wallFinish,
-        geometry: geom ? {
-          source: geom.source,
-          wallCount: geom.walls?.length || 0,
-          roomCount: geom.rooms?.length || 0,
-          calibrated: !!(geom.calib && geom.calib.realMm),
-        } : null,
-      } : null,
-    };
-    $('#jobJson').value = JSON.stringify({ '作业摘要': friendly, '技术存档': tech }, null, 2);
-  }
-  function esc(s) {
-    return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-  }
-
-  function fmtTime(iso) {
-    if (!iso) return '—';
-    try {
-      const d = new Date(iso);
-      return d.toLocaleString('zh-CN', { timeZone: 'Asia/Shanghai', hour12: false }) + ' CST';
-    } catch (e) { return iso; }
-  }
-
-  function readFile(file) {
-    if (!file || !file.type.startsWith('image/')) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      state = save({
-        imageDataUrl: reader.result,
-        imageName: file.name,
-        imageSize: file.size,
-        refVisible: true,
-        startMode: 'trace',
-      });
-      renderUpload();
-    };
-    reader.readAsDataURL(file);
-  }
-
-  function openEditor(newTab) {
-    const startMode = state.startMode || (state.imageDataUrl ? 'trace' : 'template');
-    state = save({
-      applyOnOpen: true,
-      startMode,
-      preferTrace: startMode === 'trace' && !!state.imageDataUrl,
-      clearFurniture: $('#clearFurniture')?.checked || state.clearFurniture,
-      step: 'design',
-    });
-    const url = './editor.html';
-    if (newTab) {
-      window.open(url, '_blank');
-      return;
-    }
-    const frame = $('#editorFrame');
-    frame.src = url + '?t=' + Date.now();
-    frame.dataset.loaded = '1';
-  }
-
-  // events
-  $('#stepNav').addEventListener('click', e => {
-    const b = e.target.closest('[data-goto]');
-    if (b) showStep(b.dataset.goto);
+  all('[data-layer]', $('#layers')).forEach(el=>{
+    el.classList.toggle('on',!!ui.layers[el.dataset.layer]);
+    el.setAttribute('aria-pressed',!!ui.layers[el.dataset.layer]);
   });
-  document.body.addEventListener('click', e => {
-    const b = e.target.closest('[data-goto]');
-    if (b && !b.closest('#stepNav')) showStep(b.dataset.goto);
-  });
-
-  const drop = $('#dropZone');
-  const input = $('#fileInput');
-  drop.addEventListener('click', () => input.click());
-  drop.addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') input.click(); });
-  drop.addEventListener('dragover', e => { e.preventDefault(); drop.classList.add('dragover'); });
-  drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
-  drop.addEventListener('drop', e => {
-    e.preventDefault(); drop.classList.remove('dragover');
-    readFile(e.dataTransfer.files?.[0]);
-  });
-  input.addEventListener('change', () => readFile(input.files?.[0]));
-  $('#clearImage').onclick = () => {
-    state = save({ imageDataUrl: null, imageName: null, imageSize: null });
-    renderUpload();
-  };
-  document.getElementById('goDesignNow')?.addEventListener('click', () => {
-    // P0.2：上传后尽快进设计器；样板/材质仍可从导航进入
-    if (!state.imageDataUrl) { alert('请先上传图纸'); return; }
-    state = save({ startMode: 'trace', preferTrace: true, applyOnOpen: true, step: 'design' });
-    showStep('design');
-    openEditor(false);
-  });
-
-
-  $('#templateCards').addEventListener('change', e => {
-    const inp = e.target.closest('input[name=startMode]');
-    if (!inp) return;
-    state = save({ startMode: inp.value, template: inp.value === 'template' ? 'sample-3br' : 'trace-mine' });
-    renderTemplates();
-  });
-  $('#roomChips').addEventListener('click', e => {
-    const b = e.target.closest('[data-room]');
-    if (!b) return;
-    const id = b.dataset.room;
-    const set = new Set(state.selectedRooms || []);
-    if (set.has(id)) set.delete(id); else set.add(id);
-    state = save({ selectedRooms: [...set] });
-    renderRooms();
-  });
-  $('#selectAllRooms').onclick = () => {
-    state = save({ selectedRooms: ROOM_OPTIONS.map(r => r.id) });
-    renderRooms();
-  };
-  $('#clearRooms').onclick = () => {
-    state = save({ selectedRooms: [] });
-    renderRooms();
-  };
-
-  $('#floorChips').addEventListener('click', e => {
-    const b = e.target.closest('[data-floor]');
-    if (!b) return;
-    state = save({ floorMat: b.dataset.floor });
-    renderMats();
-  });
-  $('#wallChips').addEventListener('click', e => {
-    const b = e.target.closest('[data-wall]');
-    if (!b) return;
-    state = save({ wallFinish: b.dataset.wall });
-    renderMats();
-  });
-  $('#clearFurniture').onchange = e => {
-    state = save({ clearFurniture: e.target.checked });
-  };
-
-  $('#openEditor').onclick = () => openEditor(false);
-  $('#openEditorTab').onclick = () => openEditor(true);
-
-
-  function downloadBlob(name, blob, fallbackName) {
-    try {
-      if (!blob || !(blob instanceof Blob) || blob.size === 0) {
-        alert('导出失败：空文件');
-        return false;
-      }
-      const a = document.createElement('a');
-      a.href = URL.createObjectURL(blob);
-      a.download = name || fallbackName || 'download.bin';
-      a.rel = 'noopener';
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        try { URL.revokeObjectURL(a.href); } catch (e) {}
-        try { a.remove(); } catch (e) {}
-      }, 1500);
-      return true;
-    } catch (e) {
-      alert('下载失败：' + (e && e.message ? e.message : e));
-      return false;
+  $('#readout').hidden=!Design.isMeasured(state);
+  all('#tools button').forEach(b=>b.disabled=!!preview&&b.dataset.tool!=='pan');
+  let hint='';
+  if(!is3D()&&ui.tool==='select'){
+    if(ui.layers.routes&&layer==='layout'){
+      hint=actionBtn('hide-routes','门间试走 · '+Circulation.side+' mm　关闭','x','floatbox floating-link');
+    }else if(preview){
+      hint=document.body.classList.contains('no-chat')?`<div class="compare floatbox">${variantButtons()}</div>`:'';
+    }else if(state.design.dirty){
+      hint=actionBtn('rebuild','墙线已改，重新识别空间','scan','floatbox floating-link');
+    }else if(!Design.isMeasured(state)){
+      hint=actionBtn('scale',calibrationEdge()?'标定高亮边':'标定图纸','ruler','floatbox floating-link');
+    }else if(Openings.pending()){
+      hint=actionBtn('openings','核对候选门洞','door-open','floatbox floating-link');
+    }else if(state.design.review&&ROOMS.length){
+      hint=actionBtn('review','核对空间与用途','scan','floatbox floating-link');
+    }else if(layer==='electric'){
+      hint=state.design.points.length?`<button class="floatbox legend" data-action="electric-list">${Object.entries(Design.kinds).filter(([key])=>state.design.points.some(p=>p.kind===key)).map(([,v])=>`<span><b style="color:${v.color}">${v.code}</b>${v.name}</span>`).join('')}${icon('chevron-right')}</button>`:
+      `<button class="floatbox floating-link" data-prompt="根据家具规划全屋电路">${icon('zap')}根据家具规划电路</button>`;
+    }else if(layer==='hard'){
+      hint=actionBtn('materials','各空间地墙顶清单','paint-roller','floatbox floating-link');
+    }else if(layer==='soft'){
+      hint=actionBtn('shopping',state.furniture.length+' 件家具与设备','armchair','floatbox floating-link');
     }
   }
-
-  function dataUrlToBlob(dataUrl) {
-    try {
-      const m = /^data:([^;,]+)?(;base64)?,(.*)$/i.exec(dataUrl || '');
-      if (!m) return null;
-      const mime = m[1] || 'application/octet-stream';
-      const isB64 = !!m[2];
-      const data = m[3] || '';
-      if (isB64) {
-        const bin = atob(data);
-        const arr = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
-        return new Blob([arr], { type: mime });
-      }
-      return new Blob([decodeURIComponent(data)], { type: mime });
-    } catch (e) { return null; }
-  }
-
-  function safeJobJsonText() {
-    renderExport();
-    let raw = $('#jobJson').value;
-    try {
-      const obj = JSON.parse(raw || '{}');
-      const stripped = JSON.parse(JSON.stringify(obj, (k, v) => {
-        if (typeof v === 'string' && v.length > 120000 && /^data:/i.test(v)) return undefined;
-        return v;
-      }));
-      // keep a pointer that underlay was omitted
-      if (state && state.imageDataUrl) stripped._underlayOmitted = true;
-      return JSON.stringify(stripped, null, 2);
-    } catch (e) {
-      return raw || '{}';
-    }
-  }
-
-  $('#downloadJob').onclick = () => {
-    try {
-      const text = safeJobJsonText();
-      const blob = new Blob([text], { type: 'application/json;charset=utf-8' });
-      const ok = downloadBlob('户型作业备份.json', blob, 'floorplan-job.json');
-      if (ok) alert('已下载备份 JSON（超大底图已剔除；完整备份请用「下载本地包」）');
-    } catch (e) {
-      alert('下载备份失败：' + (e && e.message ? e.message : e));
-    }
-  };
-
-  $('#downloadBundle') && ($('#downloadBundle').onclick = async () => {
-    try {
-      const text = safeJobJsonText();
-      const files = [
-        { name: 'plan.json', data: text },
-        { name: 'README.txt', data:
-          '户型临摹工作台 · 本地方案包（向导导出）\n'
-          + '====================\n'
-          + '  plan.json     — 作业/方案摘要（可在设计器导入 geometry 所在完整方案更佳）\n'
-          + '  underlay.*    — 参照底图（若有）\n'
-          + '  README.txt    — 本说明\n\n'
-          + '重新打开：打开 editor.html → 文件 → 导入方案（完整方案请在设计器内「下载本地包」）。\n'
-          + '生成时间：' + new Date().toISOString() + '\n'
-        },
-      ];
-      // design store
-      try {
-        const design = localStorage.getItem('huxing-design-v1');
-        if (design) {
-          const stripped = JSON.stringify(JSON.parse(design), (k, v) => {
-            if (typeof v === 'string' && v.length > 120000 && /^data:/i.test(v)) return undefined;
-            return v;
-          }, 2);
-          files.push({ name: 'design.json', data: stripped });
-        }
-      } catch (e) {}
-      if (state && state.imageDataUrl) {
-        const ub = dataUrlToBlob(state.imageDataUrl);
-        if (ub) {
-          const ext = /jpeg/i.test(ub.type) ? 'jpg' : (/webp/i.test(ub.type) ? 'webp' : 'png');
-          files.push({ name: 'underlay.' + ext, data: ub });
-        }
-      }
-      if (!window.ZipStore || typeof ZipStore.build !== 'function') {
-        downloadBlob('户型作业备份.json', new Blob([text], { type: 'application/json' }), 'floorplan-job.json');
-        alert('ZIP 组件未加载，已改下 JSON');
-        return;
-      }
-      const zip = await ZipStore.build(files);
-      const ok = downloadBlob('户型方案包.zip', zip, 'floorplan-bundle.zip');
-      if (ok) alert('已下载本地包 ZIP');
-    } catch (e) {
-      alert('本地包失败：' + (e && e.message ? e.message : e));
-    }
-  });
-  $('#copyJob').onclick = async () => {
-    renderExport();
-    try {
-      await navigator.clipboard.writeText($('#jobJson').value);
-      alert('已复制到剪贴板');
-    } catch (e) {
-      $('#jobJson').select();
-      document.execCommand('copy');
-    }
-  };
-  $('#resetAll').onclick = () => {
-    if (!confirm('确定清空本机作业与设计方案？此操作不可撤销。')) return;
-    localStorage.removeItem(STORE);
-    localStorage.removeItem('huxing-design-v1');
-    state = defaultState();
-    save(state);
-    const frame = $('#editorFrame');
-    if (frame) { frame.src = 'about:blank'; frame.dataset.loaded = '0'; }
-    renderAll();
-    showStep('upload');
-  };
-
-  function renderAll() {
-    renderNav();
-    renderUpload();
-    renderTemplates();
-    renderRooms();
-    renderMats();
-  }
-
+  $('#overlayActions').innerHTML=hint;
+  $('#stage').classList.toggle('needs-review',!Design.isMeasured(state)||state.design.review||!!state.design.dirty);
+}
+async function changeLayer(layer){
+  if(!layerNames[layer])return;
+  if(switching){queuedLayer=layer;return;}
+  closeDrawers();
+  if(layer==='3d'){await setView('3d');return;}
+  if(is3D())await setView('2d');
+  currentLayer=layer;
+  if(ui.sel?.kind==='point'&&layer!=='electric'&&!ui.layers.power)ui.sel=null;
+  if(ui.sel?.kind==='furn'&&layer==='hard')ui.sel=null;
+  if(ui.tool!=='select')setTool('select');
   renderAll();
-  const hash = (location.hash || '').replace('#', '');
-  showStep(hash || state.step || 'upload');
-})();
+  if(!chat.length&&!preview)renderChat();
+}
+function sampleProject(){
+  return {state:Design.init({...defaultState(),isSample:true,title:'三室两厅 · 原木之家',projectId:uid()})};
+}
+function emptyProject(title='我的新家',placement=TEMPLATE_BOUNDS,underlay=false){
+  return Design.init({
+    title,projectId:uid(),wallFinish:'warm-white',rooms:{},measures:[],demolished:[],furniture:[],
+    geometry:WallWorkbench.packGeometry([],[],{source:underlay?'ai-draft':'custom',refPlacement:placement,openings:{}}),
+    design:{knownScale:!underlay,review:underlay}
+  });
+}
+async function openProject(rec){
+  if(switching)await viewReady();
+  if(is3D())await setView('2d');
+  jobId++;pending=false;choiceFollow=null;Annotations.reset();
+  ready=false;preview=null;revision++;
+  closeDrawers();closeDialog();showAssistant();
+  ui.sel=null;ui.selWalls.clear();ui.refOnTop=true;
+  Object.assign(ui.layers,{furn:true,labels:true,dims:true,power:false,routes:false,grid:false,bearing:false});
+  undoStack.length=redoStack.length=0;
+  currentLayer='layout';stylePage=0;
+  state=fixState(rec.state);imageRef=Projects.safeUnderlay(rec.image);
+  chat=Array.isArray(rec.chat)?rec.chat:[];
+  resumeProject=state.design.decisions.length>0||state.design.defects.length>0;
+  $('#request').value='';
+  hydrateGeometryFromState();setTool('select');
+  syncRefControls();syncAngleSnapBtn();
+  ready=true;
+  fitView();renderAll();renderChat();
+  await save(true);
+}
+function imageData(file){
+  return new Promise((resolve,reject)=>{
+    const reader=new FileReader();
+    reader.onload=()=>resolve(reader.result);
+    reader.onerror=()=>reject(new Error('读取失败，请换一张图片'));
+    reader.readAsDataURL(file);
+  });
+}
+async function readDrawing(file,legacy){
+  if(file&&(!/^image\/(png|jpeg|webp)$/.test(file.type)||file.size>20*1024*1024))throw new Error('请选择 20 MB 内的 PNG、JPEG 或 WebP 图片');
+  const seq=++jobId;
+  const wish=$('#request').value.trim();
+  toast('正在本机读图…');
+  const imageDataUrl=legacy?.imageDataUrl||await imageData(file);
+  const imageName=legacy?.imageName||file.name;
+  const img=await loadImageFromUrl(imageDataUrl,15000);
+  if(seq!==jobId)return;
+  const ratio=12000/Math.max(img.naturalWidth,img.naturalHeight);
+  const w=img.naturalWidth*ratio,h=img.naturalHeight*ratio;
+  const placement={x:6000-w/2,y:5300-h/2,w,h};
+  const s=emptyProject(imageName.replace(/\.[^.]+$/,'')||'我的新家',placement,true);
+  const walls=Trace.fromImage(img,placement);
+  const rooms=WallWorkbench.findRoomsFromWalls(walls,{minAreaM2:.32});
+  s.geometry=WallWorkbench.packGeometry(walls,rooms,{source:'ai-draft',refPlacement:placement,openings:{}});
+  const messages=[];
+  if(wish){s.design.pending=Brief.collect('',wish);messages.push({user:true,text:wish});}
+  await openProject({state:s,image:{imageName,imageDataUrl,refOpacity:58},chat:messages});
+  toast(walls.length?'读图完成，请核对高亮边':'已保留原图，可手动描墙');
+}
+async function practiceProject(){
+  const seq=++jobId;
+  const response=await fetch(StudioFiles.url('./demo-openings.png'));
+  if(!response.ok)throw new Error('练习图未加载，请检查本机服务');
+  const blob=await response.blob();
+  if(seq!==jobId)return;
+  await readDrawing(new File([blob],'门洞与空间 · 读图练习.png',{type:'image/png'}));
+}
+async function importPlan(file){
+  if(file.size>40*1024*1024)throw new Error('方案文件过大');
+  let data;
+  try{data=JSON.parse(await file.text());}catch{throw new Error('请选择有效的方案 JSON');}
+  const s=Projects.validate(data);
+  s.projectId=uid();s.title=s.title.slice(0,68)+' · 导入副本';
+  await openProject({state:s,image:Projects.safeUnderlay(data.underlay)});
+  toast('已作为独立项目导入');
+}
+function notifyError(e){toast(e?.message||'这次操作没有完成，原方案已保留');}
+for(const [selector,handler] of [['#imageIn',readDrawing],['#fileIn',importPlan]]){
+  $(selector).onchange=async e=>{
+    const file=e.target.files[0];e.target.value='';
+    if(!file)return;
+    try{await handler(file);}catch(e){notifyError(e);}
+  };
+}
+function receiveFile(file){
+  if(!file||modal.open)return;
+  if(preview)return toast('请先采纳或放弃预览');
+  (/\.json$/i.test(file.name)?importPlan:readDrawing)(file).catch(notifyError);
+}
+document.addEventListener('paste',e=>{
+  if(e.target.matches('input,[contenteditable]'))return;
+  const f=[...(e.clipboardData?.files||[])].find(f=>f.type.startsWith('image/'));
+  if(f){e.preventDefault();receiveFile(f);}
+});
+document.addEventListener('dragover',e=>{
+  if(e.dataTransfer.types.includes('Files')){e.preventDefault();$('#dropNotice').hidden=false;}
+});
+document.addEventListener('dragleave',e=>{if(!e.relatedTarget)$('#dropNotice').hidden=true;});
+document.addEventListener('drop',e=>{
+  e.preventDefault();$('#dropNotice').hidden=true;receiveFile(e.dataTransfer.files[0]);
+});
+
+function safeApi(){
+  if(StudioFiles.bundled)return null;
+  let url;
+  try{url=new URL(FloorplanAiDraft.apiBase(),location.href);}catch{return null;}
+  return ['localhost','127.0.0.1','[::1]'].includes(url.hostname)&&
+    ['localhost','127.0.0.1','[::1]'].includes(location.hostname)&&/^https?:$/.test(url.protocol)?url.origin:null;
+}
+async function designer(payload){
+  const api=safeApi();
+  if(!api||!allowModel())return null;
+  const headers={'Content-Type':'application/json'},key=FloorplanAiDraft.apiKey();
+  if(key)headers['X-API-Key']=key;
+  try{
+    const r=await fetch(api+'/v1/designer',{method:payload?'POST':'GET',headers,redirect:'error',
+      signal:AbortSignal.timeout(payload?26000:2800),body:payload?JSON.stringify(payload):undefined});
+    if(r.ok)return await r.json();
+  }catch{}
+  return null;
+}
+function allowModel(){
+  try{return localStorage.getItem('studio-model')!=='off';}catch{return true;}
+}
+async function checkEngine(){
+  const res=await designer();
+  engineModel=res?.available?res.model:'';
+  $('#engine').textContent=engineModel?'本地模型':'本地规划';
+  $('#engine').title=engineModel||'规则规划 · 点击查看设置';
+}
+async function rerunCV(){
+  const api=FloorplanAiDraft.apiBase();
+  if(!imageRef.imageDataUrl)return toast('当前项目没有底图');
+  if(!confirm('将原图发往 '+api+' 重新识墙。成功后将替换当前墙线与门窗，保留家具和点位供复核。继续吗？'))return;
+  const before=snap(),rev=revision;
+  const b=$('#wbAiDraft');
+  b.disabled=true;
+  try{
+    const img=await loadImageFromUrl(imageRef.imageDataUrl,12000);
+    const res=await FloorplanAiDraft.vectorize({dataUrl:imageRef.imageDataUrl,filename:'drawing.'+imageRef.imageDataUrl.split(/[\/;]/)[1],
+      scaleMmPerPx:REF_PLACEMENT.w/img.naturalWidth,onProgress:n=>b.textContent='识墙中 '+Math.round(n)+'%'});
+    if(rev!==revision||preview)return toast('项目已变动，未替换原墙线');
+    const data=Trace.toWorld(res,REF_PLACEMENT);
+    const rooms=data.rooms.length?data.rooms:WallWorkbench.findRoomsFromWalls(data.walls,{openings:[...data.doors,...data.wins]});
+    const next=Design.clone(state);
+    next.rooms={};next.demolished=[];next.design.dirty=false;next.design.review=true;
+    next.geometry=WallWorkbench.packGeometry(data.walls,rooms,{...packGeomMeta(),source:'ai-draft',openings:{doors:data.doors,wins:data.wins}});
+    state=Projects.validate(next);hydrateGeometryFromState();
+    ui.sel=null;commit(before,{freshGeometry:true});closeDrawers();fitView();renderAll();renderChat();
+    toast('新墙线已就绪，请复核房间与开口');
+  }finally{b.disabled=false;b.textContent='用识墙服务重新分析';}
+}
+
+function rebuild(){
+  if(!WALLS.length)return toast('先画出封闭的墙段');
+  const next=WallWorkbench.findRoomsFromWalls(WALLS,{openings:[...DOORS,...WINS,...SLIDES],minAreaM2:.32});
+  if(!next.length){
+    if(!state.design.dirty&&ROOMS.length)mutate(()=>state.design.dirty=true);
+    renderChat();return toast('未找到封闭房间，请先补齐墙线');
+  }
+  const used=new Set();
+  next.forEach((r,i)=>{
+    const prev=ROOMS.find(o=>!used.has(o.id)&&WallWorkbench.containsPoint(o.poly,...r.at));
+    if(prev){r.id=prev.id;r.name=prev.name;r.mat=prev.mat;r.counted=prev.counted;used.add(prev.id);}
+    else r.id=uid();
+  });
+  mutate(()=>{
+    ROOMS=next;GEOM_SOURCE='custom';
+    syncRoomStateFromROOMS();
+    state.design.dirty=false;state.design.review=true;
+    persistGeometry();
+  });
+  closeDrawers();setTool('select');fitView();renderChat();showAssistant();
+  toast('重新识别出 '+next.length+' 个空间');
+}
+function startCalibration(useEdge){
+  document.body.classList.remove('big-chat');$('#sheetToggle').setAttribute('aria-expanded','false');
+  closeDrawers();select(null);
+  $('#calibModeLen').checked=true;
+  $('#calibLen').value='';$('#calibArea').value='';
+  $('#calibLen').hidden=false;$('#calibArea').hidden=true;
+  setTool('calibrate');
+  const edge=useEdge&&calibrationEdge();
+  if(edge){
+    ui.calibA=edge.a;ui.calibB=edge.b;
+    $('#calibHint').textContent='请输入高亮边两点之间的真实长度。';
+    renderWbPreview();$('#calibLen').focus();
+  }
+  drawOverlay();
+}
+$('#calibCancel').onclick=()=>{setTool('select');drawOverlay();};
+all('[name=calibMode]').forEach(radio=>radio.onchange=()=>{
+  const est=$('#calibModeArea').checked;
+  $('#calibLen').hidden=est;$('#calibArea').hidden=!est;
+  $('#calibHint').textContent=est?'取矩形对角点并填写对应面积。没有选点时采用整张底图面积，可能有较大误差。':'请选择已知长度的两个端点。';
+  ui.calibA=ui.calibB=ui.wbCur=null;
+  renderWbPreview();
+});
+function afterCalibration(){renderChat();showAssistant();}
+function reviewSpaces(){
+  if(!Design.isMeasured(state))return startCalibration(true);
+  if(Openings.pending())return Openings.edit(true);
+  if(state.design.dirty||!ROOMS.length)return drawer('build');
+  const b=WallWorkbench.bboxOfWalls(WALLS),pad=Math.max(b.w,b.h)*.06;
+  const source=imageRef.imageDataUrl?`<image x="${REF_PLACEMENT.x}" y="${REF_PLACEMENT.y}" width="${REF_PLACEMENT.w}" height="${REF_PLACEMENT.h}" opacity=".78" href="${imageRef.imageDataUrl}"/>`:'';
+  const proposed=ROOMS.map(r=>/^房间\s*\d+$/.test(Design.roomName(state,r))?Annotations.guess(r):null);
+  const outline=ROOMS.map((r,i)=>{
+    // 让编号位于房间上方，尽量避开图纸中央原有的用途文字。
+    const [x,y,u,v]=Design.bounds(r.poly);
+    const radius=Math.min(pad*.48,(u-x)*.22,(v-y)*.22);
+    const corner=[x+radius*1.55,y+radius*1.55];
+    const [a,c]=WallWorkbench.containsPoint(r.poly,...corner)?corner:r.at||WallWorkbench.centroid(r.poly);
+    return `<g data-room-index="${i}"><polygon points="${r.poly.map(p=>p.join(',')).join(' ')}" fill="#127653" fill-opacity=".03" stroke="transparent" stroke-width="${radius*.12}"/>
+      <circle cx="${a}" cy="${c}" r="${radius}" fill="#12654f" stroke="white" stroke-width="${radius*.085}"/>
+      <text x="${a}" y="${c+radius*.35}" font-size="${radius}" text-anchor="middle" fill="white">${i+1}</text></g>`;
+  }).join('');
+  const rows=ROOMS.map((r,i)=>`<div class="opening-row"><label for="review-${i}"><b>${i+1}</b>${fmt(area(r.poly))} ㎡${proposed[i]?'<small>图上标注</small>':''}</label>
+    <input id="review-${i}" aria-label="空间 ${i+1} 名称" maxlength="32" required value="${esc(proposed[i]||Design.roomName(state,r))}"></div>`).join('');
+  dialog('核对空间与用途',`<form id="reviewForm">
+    <div class="opening-grid"><div class="opening-canvas"><svg role="img" aria-label="房间边界和对应编号" viewBox="${b.x-pad} ${b.y-pad} ${b.w+2*pad} ${b.h+2*pad}">
+      ${source}${$('#gWalls').innerHTML}${$('#gOpen').innerHTML}${outline}</svg></div>
+    <div class="opening-list"><p class="subtle">${proposed.some(Boolean)?'已按图中文字预填 '+proposed.filter(Boolean).length+' 个空间。':''}点图中编号核对用途。保留“房间”时，自动布置会按面积暂拟用途。</p>
+    ${rows}</div></div>
+    <div class="delivery-footer"><span>门窗、管井和墙体性质需现场复核。</span>
+      <button type="button" class="btn outline" data-action="correct">继续修墙</button><button class="btn primary">确认空间${state.design.pending?'并继续设计':''}</button></div></form>`,true);
+  const marks=all('#reviewForm [data-room-index]');
+  all('#reviewForm input').forEach((input,i)=>{
+    input.onfocus=()=>marks.forEach((m,k)=>m.classList.toggle('current',i===k));
+    marks[i].onclick=()=>{input.focus();input.select();input.scrollIntoView({block:'nearest'});};
+  });
+  $('#reviewForm').onsubmit=e=>{
+    e.preventDefault();
+    const names=all('#reviewForm input').map(input=>input.value.trim());
+    if(names.some(n=>!n))return toast('请填写空间名称');
+    const wish=state.design.pending;
+    mutate(()=>{
+      ROOMS.forEach((r,i)=>state.rooms[r.id].name=names[i]);
+      state.design.review=false;delete state.design.pending;
+      GEOM_SOURCE='custom';persistGeometry();
+    });
+    savePipeline({refVisible:false});syncRefControls();
+    closeDialog();fitView();
+    reply('已确认 '+Design.usable(state).length+' 个空间，图上净面积合计 '+fmt(Design.totalArea(state))+' ㎡。'+(wish?'我接着处理你刚才的要求。':'现在可以开始布置了。'),wish?[]:['生成全屋布置方案','规划全屋电路']);
+    if(wish)submitGoal(wish,{resume:true});
+  };
+}
+
+/* 交互以当前户型为上下文。只有待确认的方案会占用对比条。 */
+function prompts(items,style='quick'){
+  return `<div class="${style}">${items.map(item=>{
+    const [ic,t,full]=Array.isArray(item)?item:['',item];
+    return `<button data-prompt="${esc(full||t)}">${ic?icon(ic):''}<span>${esc(t)}</span>${style==='suggestions'?icon('arrow-up-right'):''}</button>`;
+  }).join('')}</div>`;
+}
+function welcome(){
+  const recommendations={
+    layout:[['laptop','给客厅加一个双人办公区','客厅增加双人办公区'],['zap','按家具位置规划全屋电路','根据家具位置规划全屋电路'],['wallet','帮我把预算控制在 10 万内']],
+    hard:[['paint-roller','客厅换成胡桃木地板'],['layers-3','卧室换白墙，保留家具','主卧换白墙，不动家具'],['wallet','看看预算明细']],
+    soft:[['book-open','客厅加个阅读角'],['armchair','增加全屋收纳'],['baby','给孩子留一个活动区','客厅增加亲子活动区']],
+    electric:[['zap','按家具位置规划全屋电路','根据家具位置规划全屋电路'],['plug-zap','在客厅加两个插座'],['clipboard-check','帮我检查遗漏和冲突']],
+    '3d':[['paint-roller','试试现代简约风'],['armchair','全屋增加收纳'],['wallet','看看预算明细']]
+  };
+  const layer=is3D()?'3d':currentLayer;
+  if(state.isSample&&!state.design.decisions.length&&!state.design.target&&!state.design.brief){
+    recommendations.layout[0]=['laptop','一家三口，15 万原木风，客厅双人办公','一家三口，预算15万，喜欢原木，客厅要双人办公'];
+  }
+  const goals=state.isSample||layer!=='layout'?recommendations[layer]:[['panels-top-left','给我两种全屋布置方案','设计一套全屋布置方案'],['zap','根据家具规划全屋电路'],['wallet','看看预算明细']];
+  const title=({hard:'想用什么材质？',soft:'家具想怎么摆？',electric:'哪里需要用电？'})[layer]||'想把家设计成什么样？';
+  const hint=state.design.brief?esc(state.design.brief).slice(0,128):
+    (state.isSample?'这是 '+fmt(Design.totalArea(state),1)+' ㎡ 的三居室示例。':'这张图有 '+Design.usable(state).length+' 个空间，共 '+fmt(Design.totalArea(state),1)+' ㎡。')+'告诉我你和家人的生活习惯，我会在图上试排，算出每种方案的费用。';
+  return `<div class="welcome"><h1>${title}</h1><p>${hint}</p>
+    <div class="section-head"><h3>风格参考</h3><button data-action="more-styles">${icon('refresh-cw')}换一组</button></div>
+    <div class="inspirations">${Object.entries(Design.themes).slice(stylePage*2,stylePage*2+2).map(([k,v])=>
+      `<button data-prompt="全屋试试${v.name}风格" title="${esc(v.label)} · 风格参考"><img src="${StudioFiles.url('./assets/room-'+k+'.webp')}" alt="${v.name}风格参考"><span>${v.name}${icon('arrow-up-right')}</span></button>`).join('')}</div>
+    <div class="section-head"><h3>也可以从这里开始</h3></div>${prompts(goals,'suggestions')}
+    </div>`;
+}
+function editPending(value=state.design.pending||''){
+  dialog('核图后要做的设计',`<form class="dialog-content fields" id="pendingForm">
+    <label>设计要求<textarea name="wish" rows="6" maxlength="600" placeholder="比如一家三口，喜欢原木，客厅要双人办公">${esc(value)}</textarea></label>
+    <p class="subtle">确认房间后，我会用这里的要求试排。可以随时修改或清空。最多 600 字。</p>
+    <div class="dialog-foot"><button type="button" class="btn outline" data-clear-wish>清空内容</button><button class="btn primary">保存要求</button></div>
+  </form>`);
+  const field=$('#pendingForm textarea');
+  $('[data-clear-wish]').onclick=()=>{field.value='';field.focus();};
+  $('#pendingForm').onsubmit=e=>{
+    e.preventDefault();
+    const wish=field.value.trim();
+    if(wish.length>600)return toast('请精简到 600 字以内');
+    if(wish)state.design.pending=wish;
+    else delete state.design.pending;
+    closeDialog();renderChat();save();
+  };
+}
+function keepGoal(value){
+  const wish=Brief.collect(state.design.pending,value);
+  if(wish.length>600){
+    reply('合并后超过 600 字，先保留原要求。请精简后再保存。');
+    editPending(wish);
+    return false;
+  }
+  if(wish)state.design.pending=wish;
+  return true;
+}
+function guided(){
+  const d=state.design;
+  const heading=(title,t,buttons)=>`<div class="guide"><h3>${title}</h3><p>${t}</p><div class="row wrap">${buttons}</div></div>`;
+  if(!WALLS.length){
+    return heading(imageRef.imageDataUrl?'这张图的墙线不够清晰':'从一张户型图开始',imageRef.imageDataUrl?'我保留了底图。可以先标定，再沿着原图补墙。'+(StudioFiles.bundled?'':'也可以选择识墙服务重试。'):'上传图片，或在画布上连续画墙。闭合后我就能识别空间并试排家具。',
+      imageRef.imageDataUrl?actionBtn('scale','标定两点','ruler','btn primary')+(StudioFiles.bundled?'':actionBtn('cv','重新分析')):actionBtn('upload','导入户型图','upload','btn primary')+actionBtn('draw','手动画墙'));
+  }
+  if(!Design.isMeasured(state)){
+    const length=Annotations.distance();
+    const summary='识别到 '+WALLS.length+' 段墙'+(ROOMS.length?'和 '+ROOMS.length+' 个封闭空间':'')+'。';
+    const fact=length?'这条边附近标有 '+length+' mm。请核对它是否对应两个绿点之间的距离。':'请告诉我两个绿点之间的实际长度，比如“6 米”。';
+    return heading(length?'高亮的这段墙是 '+length/1000+' 米吗？':'高亮的这段墙有多长？',summary+fact+(d.pending?' 核图后会继续设计。':''),
+      (length?`<button class="btn primary" data-prompt="${length} 毫米">按 ${length} mm 标定</button>`:'')+
+      actionBtn('scale',length?'修改长度':'填写长度','ruler',length?'btn outline':'btn primary')+actionBtn('custom-scale','自己选两点'))+Annotations.button();
+  }
+  if(Openings.pending())return heading('这 '+Openings.pending()+' 处缺口是门吗？','按实际尺寸检查了相邻墙线。请对照图中编号，确认门洞、入口和开启方向。'+(d.pending?' 核对后会继续之前的设计。':''),
+      actionBtn('openings','核对门洞','door-open','btn primary')+actionBtn('correct','修正墙线'))+Annotations.button();
+  if(d.dirty||!ROOMS.length)return heading('先核对房间边界','墙线要闭合才能推算面积。补齐缺口后，请重新识别房间。',actionBtn('rebuild','重新识别','scan','btn primary')+actionBtn('correct','修正墙线'));
+  if(d.review)return heading('请核对 '+ROOMS.length+' 个空间','按当前比例估算，图内净面积约 '+fmt(Design.totalArea(state),1)+' ㎡。核对墙线和空间用途后，我会'+(d.pending?'继续刚才的设计。':'开始试排。'),actionBtn('review','核对空间与用途','','btn primary')+actionBtn('correct','修正墙线'))+Annotations.button();
+  return '';
+}
+const optionLetter=i=>String.fromCharCode(65+i);
+function variantButtons(){
+  if(!preview)return '';
+  return ['原方案',...preview.options.map((o,i)=>preview.options.length===1?'调整后':'方案 '+optionLetter(i))].map((t,i)=>
+    `<button data-option="${i-1}" class="${preview.index===i-1?'on':''}" aria-pressed="${preview.index===i-1}">${t}</button>`).join('');
+}
+function previewDelta(o){
+  if(!o)return '';
+  const diff=Design.amount(o.price-preview.original);
+  return diff?(diff>0?'+':'−')+Design.money(Math.abs(diff)):'费用持平';
+}
+function comparison(){
+  const opts=preview.options;
+  if(opts.length!==2)return '';
+  const deskWidth=o=>o.state.furniture.find(f=>f.type==='desk'&&o.focus?.id===f.id)?.w;
+  const width=opts.map(deskWidth);
+  const [a,b]=opts.map(o=>o.price);
+  const lower=a===b?'两套当前估算相同':(a<b?'A':'B')+' 比 '+(a<b?'B':'A')+' 少 '+Design.money(Math.abs(a-b));
+  const styles=opts.map(o=>Design.themes[o.state.design.style]?.name);
+  const alt=width.every(Boolean)&&width[0]!==width[1]?`A 桌长 ${width[0]/1000} m，B 桌长 ${width[1]/1000} m。`:
+    opts.every(o=>o.placement)?'A 把'+opts[0].placement.name+'放在'+opts[0].placement.side+'，B 放在'+opts[1].placement.side+'。':
+    styles.every(Boolean)&&styles[0]!==styles[1]?`A ${styles[0]}，B ${styles[1]}。`:'';
+  return alt+lower+'。';
+}
+function previewInfo(){
+  const o=preview.options[preview.index],price=o?.price??preview.original;
+  const diff=Design.amount(price-preview.original);
+  const theme=o&&Design.themes[o.state.design.style];
+  const from=Design.budget(preview.base),now=o&&Design.budget(o.state);
+  const costs=now?Object.entries(Design.groups).map(([k,name])=>[name,Design.amount(now.byGroup[k]-from.byGroup[k])]).filter(([,v])=>v):[];
+  const compareText=comparison();
+  const changedStyle=theme&&preview.base.design.style!==o.state.design.style;
+  const deviceOnly=o&&o.state.furniture.length>preview.base.furniture.length&&o.state.furniture
+    .filter(f=>!preview.base.furniture.some(v=>v.id===f.id)).every(f=>Design.appliances.has(f.type));
+  const numbers=o?[
+    [o.state.furniture.length-preview.base.furniture.length,deviceOnly?'件设备':'件家具','soft','sofa'],
+    [o.state.design.points.length-preview.base.design.points.length,'处点位','electric','zap'],
+    [o.state.geometry.rooms.filter(r=>['wall','mat','ceiling'].some(key=>o.state.rooms[r.id]?.[key]!==preview.base.rooms[r.id]?.[key])).length,'处选材','hard','paint-roller']
+  ].filter(([n])=>n):[];
+  const items=(o?.notes||[]).filter(t=>!/^目标 |^一家.+目标/.test(t));
+  const notes=items.map(note=>`<li>${esc(note)}</li>`);
+  const visibleNotes=changedStyle?2:3;
+  const more=notes.length>visibleNotes;
+  const warnings=o?.warnings||[];
+  const remaining=o?.state.design.target?o.state.design.target-price:null;
+  return `<div class="proposal">
+    <div class="section-head"><h3>${esc(o?.title||'当前已保存的方案')}</h3>${preview.options.length===2?actionBtn('compare','并排对比','columns-2','textbtn'):'<span class="sample-tag">预览</span>'}</div>
+    ${compareText?`<div class="why">${icon('arrow-right')}<span>${esc(compareText)} ${preview.options[0].price!==preview.options[1].price?'<button type="button" class="textbtn" data-prompt="这两版差价怎么算的？">查看差价</button> ':''}<button type="button" class="textbtn" data-prompt="你推荐哪一版？">怎么选</button></span></div>`:''}
+    ${changedStyle?`<div class="style-preview"><img src="${StudioFiles.url('./assets/room-'+o.state.design.style+'.webp')}" alt="${theme.name}的风格参考"><span>风格参考</span></div>`:''}
+    ${numbers.length?`<div class="impacts">${numbers.map(([n,name,layer,sym])=>`<button data-view="${layer}">${icon(sym)}${n>0&&layer!=='hard'?'+':''}${n} ${name}</button>`).join('')}</div>`:''}
+    ${o?`<ul>${notes.slice(0,visibleNotes).join('')}</ul>${more?`<details class="more"><summary>还有 ${notes.length-visibleNotes} 项变化</summary><ul>${notes.slice(visibleNotes).join('')}</ul></details>`:''}`:'<p>选择下方方案查看改动，采纳前原方案一直保留。</p>'}
+    <div class="cost-pair"><span>已列项目估算</span><b>${Design.money(price)}</b><span class="${diff>0?'higher':'lower'}">${o?previewDelta(o):'原方案'}</span></div>
+    ${costs.length?`<details class="cost-change"><summary>费用变化明细</summary>${costs.map(([key,v])=>`<div><span>${key}</span><b class="${v>0?'higher':'lower'}">${v>0?'+':'−'}¥${Math.abs(v).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2})}</b></div>`).join('')}</details>`:''}
+    ${remaining!==null&&remaining>=0?`<div class="target-line">距预算上限还剩 ${Design.money(remaining)}，另需预留未列费用。</div>`:''}
+    ${warnings.length?`<div class="caveat">${esc(warnings[0])}${warnings.length>1?`<details><summary>另有 ${warnings.length-1} 项提醒</summary>${warnings.slice(1).map(esc).join('<br>')}</details>`:''}</div>`:''}
+    ${o?.prompts?.length?prompts(o.prompts):''}
+    ${preview.parent?actionBtn('back-option','回到上一版预览','undo-2','textbtn prior'):''}
+    </div>`;
+}
+function backOption(){
+  if(!preview?.parent)return cancelPreview();
+  preview=preview.parent;chat.push({text:'已回到上一版预览。'});showOption(preview.index);
+}
+function applyRoomNames(t){
+  if(!state.design.review||!ROOMS.length)return false;
+  const rows=Array.from(t.matchAll(/房间\s*(\d{1,3})\s*(?:叫|是|为|改为|用作|改成|设为|做)?\s*([\u4e00-\u9fff]{1,12})(?=[，。、；,;或\s]|$)/g));
+  if(!rows.length)return false;
+  const pairs=rows.map(([,n,name])=>[ROOMS.find(r=>r.name.replace(/\s/g,'')==='房间'+n),name]);
+  if(pairs.some(([r])=>!r))return false;
+  mutate(()=>{for(const [r,name] of pairs)state.rooms[r.id].name=name;});
+  reply('已在图上标好'+pairs.map(([,name])=>name).join('、')+'，核对后就能继续。');
+  return true;
+}
+function continuingProject(){
+  const {last,changed,b,tasks,actions}=Design.checkIn(state);
+  const d=state.design,locked=state.furniture.filter(f=>f.locked);
+  return `<div class="welcome resume">
+    <h1>接着上次的设计</h1>
+    <p>${last?`上次采纳了「${esc(last.title)}」。${changed?'之后有调整，下面按现在的图纸计算。':esc(last.notes[0]||'')}`:
+      '已登记 '+d.defects.length+' 条现场问题。可继续核对图纸和跟进整改。'}</p>
+    <div class="resume-summary">${Design.themes[d.style]?`<img src="${StudioFiles.url('./assets/room-'+d.style+'.webp')}" alt="${Design.themes[d.style].name}的风格参考">`:''}
+      <div><small>已列费用估算</small><strong>${Design.money(b.total)}</strong><span>${d.points.length} 处点位 · 现场已核对 ${tasks} / ${Design.checklist.length}</span></div>
+    </div>
+    ${locked.length?`<p><button class="textbtn" data-prompt="查看锁定清单">已锁定 ${locked.length} 件家具与设备</button>，后续提案会保留。</p>`:''}
+    <div class="section-head"><h3>接下来可以做</h3>${actionBtn('deliver','全部交付项','arrow-up-right','textbtn')}</div>
+    <div class="next-steps">${actions.map(a=>`<button data-action="${a.key}"><span>${esc(a.label)}<small>${esc(a.detail)}</small></span>${icon('chevron-right')}</button>`).join('')}</div>
+    <p>也可以选中图上的位置，直接告诉我怎么改。</p>
+  </div>`;
+}
+function renderChat(focusReply=false){
+  const el=$('#messages'),guide=guided();
+  const wish=guide&&state.design.pending?`<button type="button" class="pending-brief" data-action="edit-pending">
+    <span>核图后一起处理</span>${icon('square-pen')}<small>${esc(state.design.pending)}</small></button>`:'';
+  const resume=resumeProject&&(state.design.decisions.length||state.design.defects.length)&&!guide&&!preview&&!pending;
+  const history=chat.map(m=>m.user?
+    `<div class="utterance">${m.scope?`<small>${esc(m.scope)}</small>`:''}${esc(m.text)}</div>`:
+    `<div class="reply"><div class="avatar">${icon('sparkles')}</div><div class="bubble"><div>${esc(m.text)}</div>${m.actions?.length?`<div class="quick">${m.actions.map(([key,title])=>actionBtn(key,title,'','')).join('')}</div>`:''}${m.prompts?.length?prompts(m.prompts):''}</div></div>`).join('');
+  el.innerHTML=resume?continuingProject()+(history?`<details class="more prior-chat"><summary>查看之前的对话</summary>${history}</details>`:''):
+    (!chat.length&&!guide&&!preview?welcome():'')+history+
+    (pending?`<div class="thinking">${icon('loader-circle')}正在理解需求和空间条件… ${actionBtn('stop','停止','','textbtn')}</div>`:'')+
+    (preview?previewInfo():wish+guide);
+  document.body.classList.toggle('comparing',!!preview);
+  $('#choice').innerHTML=preview?`<div class="preview-bar"><div class="compare">${variantButtons()}</div>
+    <div class="row">${actionBtn('discard','放弃预览')}<button class="btn primary flex" data-action="adopt" ${preview.index<0?'disabled':''}>${icon('check')}采纳${preview.index>=0?preview.options.length===1?'调整':'方案 '+optionLetter(preview.index):''}</button></div></div>`:'';
+  $('#request').placeholder=preview?'继续调整预览，例如“再加个网口”…':'说说你的想法，或选中图上区域告诉我怎么改…';
+  $('#composer .send').disabled=pending;
+  if(resume||!chat.length&&!preview&&!pending)el.scrollTop=0;
+  else if(chat.length||preview||pending){
+    const proposal=el.querySelector('.proposal');
+    el.scrollTop=el.scrollHeight;
+    if(proposal&&focusReply){
+      const latest=proposal.previousElementSibling;
+      if(latest)el.scrollTop+=latest.getBoundingClientRect().top-el.getBoundingClientRect().top-12;
+    }else if(proposal&&proposal.clientHeight>el.clientHeight-25){
+      el.scrollTop+=proposal.getBoundingClientRect().top-el.getBoundingClientRect().top-12;
+    }
+  }
+}
+// 设备横竖屏转换后，让小屏仍从当前提案标题开始查看。
+const compactScreen=matchMedia('(max-width:820px)');
+compactScreen.addEventListener?.('change',()=>{
+  if(ready)renderChat();
+  if(modal.open)requestAnimationFrame(()=>$('.delivery-tabs .on')?.scrollIntoView({block:'nearest',inline:'nearest'}));
+});
+function reply(text,suggestions=[],actions=[]){
+  resumeProject=false;
+  chat.push({text,prompts:suggestions,actions});
+  if(chat.length>60)chat.splice(0,chat.length-60);
+  renderChat(true);save();
+}
+function stopThinking(){
+  jobId++;pending=false;renderChat();
+}
+function showOption(index){
+  if(!preview)return;
+  if(index<-1||index>=preview.options.length){renderChat();return toast('当前没有这套提案');}
+  stopThinking();preview.index=index;delete preview.override;
+  const option=preview.options[index];
+  state=Design.clone(option?.state||preview.base);
+  hydrateGeometryFromState();
+  currentLayer=option?.layer||preview.layer;
+  ui.sel=null;ui.selWalls.clear();
+  renderAll();renderChat();
+  if(is3D())window.View3D?.sync(true);
+}
+function cancelPreview(){
+  if(!preview)return;
+  stopThinking();
+  const {base,selection,layer}=preview;
+  state=base;preview=null;ui.sel=selection;currentLayer=layer;
+  hydrateGeometryFromState();renderAll();
+  reply('已放弃预览，保留原方案。');
+}
+function adoptPreview(){
+  if(!preview)return;
+  if(preview.index<0){renderChat();return toast('请选择要采纳的方案');}
+  stopThinking();
+  const {base,options,index,selection}=preview,o=options[index];
+  preview=null;ui.sel=selection;
+  Design.recordDecision(state,o);
+  Projects.snapshot(base,'调整前 · '+o.title).catch(()=>toast('版本存储受限，请导出副本'));
+  commit(JSON.stringify(base));renderAll();
+  const next=[],summary=Design.budget(state);
+  if(state.design.points.some(p=>Design.linkChanged(state,p)&&getF(p.itemId)))next.push('跟随家具调整点位');
+  if(summary.remaining<0)next.push('降低全屋预算');
+  if(Circulation.audit(state).length)next.push('查看门间动线');
+  if(state.furniture.some(f=>f.locked))next.push('查看锁定清单');
+  if(!state.design.points.length)next.push('按家具规划全屋电路');
+  else next.push('检查遗漏和冲突');
+  next.push('看看预算明细');
+  reply('已采纳「'+o.title+'」。'+(state.design.target?'目标预算 '+Design.money(state.design.target)+'，':'')+'已列项目约 '+Design.money(o.price)+'。'+(o.warnings.length?'\n待核对 · '+o.warnings[0]:''),next.slice(0,3),[['undo','撤销这次调整']]);
+}
+function quoteReply(q){
+  const r=q.room&&!q.global&&(Intent.findRoom(state,q.text)||/这里|这个空间|这间|当前房间/.test(q.text))?q.room:null;
+  if(r){
+    const b=Design.roomBudget(state,r.id),name=Design.roomName(state,r);
+    const sum=n=>'¥'+n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const groups=Object.entries(b.byGroup).filter(([,v])=>v).map(([g,n])=>Design.groups[g]+' '+sum(n));
+    const top=Design.majorCosts(b);
+    return reply(name+'已列 '+b.lines.length+' 项，合计 '+sum(b.total)+'。'+(groups.length?'\n'+groups.join('，')+'。':'')+
+      (top.length?'\n主要费用是'+top.map(l=>l.name+(l.count>1?'（'+l.count+' 项）':'')+' '+sum(l.cost)).join('、')+'。':'')+
+      (b.ready?'\n只含图上归属本空间的项目，整屋补录费用未分摊。':'\n比例或空间边界待确认，暂未计地墙顶。'),
+      ['看看全屋预算明细'],preview?[]:[['room-cost-'+r.id,'核对'+name+'明细']]);
+  }
+  const b=Design.budget(state);
+  reply((b.ready?'已列项目约 ':'比例或空间边界待确认，暂不计地墙顶。已列费用约 ')+Design.money(b.total)+'。\n'+
+    Object.entries(b.byGroup).filter(([,v])=>v).map(([k,v])=>Design.groups[k]+' '+Design.money(v)).join('，')+
+    (b.remaining==null?'':b.remaining<0?'。超目标 '+Design.money(-b.remaining):'。距目标还剩 '+Design.money(b.remaining))+
+    '。参考价未覆盖全部施工费用。',[],preview?[]:[['budget','核对单价与数量'],['profile','设置预算目标']]);
+}
+function handleScopeQuestion(goal,rooms){
+  choiceFollow=goal;
+  reply('这次想调整哪个空间？可以直接点图选房间，再说“继续”。',[],rooms.slice(0,12).map(r=>['choose-room-'+r.id,Design.roomName(state,r)]));
+}
+async function inspectRoutes(){
+  const found=Circulation.audit(state);
+  if(!found.length)return reply('需要已确认的房间边界，且同一空间至少有两扇标注的平开门。请先核对户型和门洞。');
+  const blocked=found.filter(r=>!r.pass);
+  ui.layers.routes=true;
+  await changeLayer('layout');
+  const summary=found.slice(0,7).map(r=>Design.roomName(state,r.room)+' · '+r.doors.length+' 个门口'+(r.pass?'可连通':'需要复核')).join('\n');
+  reply(summary+'\n'+(blocked.length?'橙色标记的房间未找到连续通路。':'绿色虚线是门间可行路线之一。')+
+    '按 '+Circulation.side+' mm 宽度在家具之间试走，只查同一房间内的平开门，未计算推拉门、门扇动态、无障碍和消防要求。',[],[['hide-routes','收起动线']]);
+}
+async function submitGoal(value,opts={}){
+  let text=String(value||'').trim().slice(0,600);
+  if(!text||pending||!ready)return;
+  for(const old of chat)if(old.actions?.some(([k])=>k.startsWith('choose-room-')||k.startsWith('choose-item-')||k.startsWith('unlock-item-')||k==='undo'))old.actions=[];
+  showAssistant();closeDrawers();
+  if(narrow()){document.body.classList.remove('big-chat');$('#sheetToggle').setAttribute('aria-expanded','false');}
+  resumeProject=false;
+  const follow=preview?Intent.followUp(text):null;
+  const command=text.normalize('NFKC').replace(/\s/g,'');
+  if(!opts.resume)chat.push({user:true,text,scope:follow||/全屋|整屋|整体/.test(text)?'':selectionLabel()});
+  if(follow?.type==='cost')return reply(Compare.costReason(preview));
+  if(follow?.type==='advice')return reply(Compare.advice(preview));
+  if(follow?.type==='edit'){
+    if(!preview.options[follow.index])return reply('这次没有方案 '+optionLetter(follow.index)+'。当前预览已保留。');
+    if(follow.index!==preview.index)showOption(follow.index);
+    text=follow.text;
+  }
+  if(follow?.type==='blend'){
+    const result=Compare.blend(preview,follow);
+    if(result.ask)return reply(result.ask);
+    const parent=preview;
+    preview={...result,parent,base:parent.base,selection:parent.selection,layer:parent.layer,index:0};
+    return showOption(0);
+  }
+  const followFocus=preview?.options[preview.index]?.focus;
+  const selected=opts.selection??(preview?.override||followFocus||preview?.selection||ui.sel);
+  if(/你记住了什么|记住了哪些|现在的需求|项目需求是什么|回顾需求|看看我的需求|设计要求是什么|我的需求有哪些/.test(command)){
+    const d=state.design,locks=state.furniture.filter(f=>f.locked);
+    const details=[d.residents,d.target?'目标预算 '+Design.money(d.target):'',Design.themes[d.style]?.name].filter(Boolean);
+    const info=[details.join(' · '),d.pending&&'核图后一起处理　'+d.pending,d.brief&&'设计要求　'+d.brief,locks.length?'已锁定　'+locks.map(f=>Design.roomName(state,Design.roomAt(state,f.cx,f.cy))+'的'+f.name).join('、'):'',
+      d.decisions.length?'上次采纳　'+d.decisions.at(-1).title:''].filter(Boolean);
+    choiceFollow=null;
+    return reply((preview?'当前预览尚未采纳。\n':'')+(info.join('\n')||'还没记录具体要求。可以告诉我家里有几个人、预算和要保留的家具。'),
+      locks.length?['查看锁定清单']:[],preview?[]:[['profile','编辑项目需求与预算']]);
+  }
+  const site=Site.parse(state,text,selected);
+  if(site){
+    choiceFollow=null;
+    if(preview)return reply('请先采纳或放弃预览，再按确认后的图纸记录现场问题。');
+    if(site.ask)return reply(site.ask,['查看整改清单']);
+    if(site.list){
+      const count=Design.outstanding(state).length;
+      reply(count?'还有 '+count+' 条整改待跟进。':'目前没有待跟进的整改。',[],[['site','查看现场跟进']]);
+      return Delivery.open('tasks');
+    }
+    renderChat();return Site.edit(site);
+  }
+  if(preview&&!choiceFollow&&/^(?:继续|下一步|现在做到哪了|接下来做什么|然后呢)[。?？!！]*$/.test(command)){
+    const op=preview.options[preview.index];
+    const help=op?.warnings?.[0]||'可以指定要调整的房间或物件。';
+    return reply((op?'正在预览「'+op.title+'」。':'当前显示原方案。')+'还没有采纳。'+help,
+      [...(op?.prompts||[]),...(preview.options.length>1?['你推荐哪一版？','这两版差价怎么算的？']:['看看预算明细'])]);
+  }
+  if(!choiceFollow&&!preview&&!guided()&&(state.design.decisions.length||state.design.defects.length)&&/^(?:继续|下一步|接下来(?:做什么|呢)?|现在做到哪了|还要做什么|然后呢)[。?？!！]*$/.test(command)){
+    const info=Design.checkIn(state);
+    return reply((info.last?'已采纳「'+info.last.title+'」，':'')+'目前已列 '+Design.money(info.b.total)+'。'+(info.actions[0]?.detail||''),[],
+      info.actions.map(a=>[a.key,a.label]));
+  }
+  if(choiceFollow&&/^(继续|好的?|就这里|这里|是的)[。！!]*$/.test(text))text=choiceFollow;
+  choiceFollow=null;
+  if(preview&&/上个版本|上一版|上一个提案|撤回追加|撤销刚才/.test(text))return backOption();
+  if(preview&&/对比一下|比较|差别|区别|更便宜|哪个更好|哪个更合适|选哪个好/.test(text)){
+    if(preview.options.length===2){
+      reply(comparison()+Compare.difference(preview.options));return Compare.show();
+    }
+    return reply('这次只生成了一个满足空间条件的方案。可切回原方案对照，也可以继续说想改的地方。');
+  }
+  if(preview&&/^(确认|就它|采纳|采用|就用|选择|用|选|可以)(这个|这版|这套|方案|调整)?[aAbB]?[。！!]*$/.test(command)){
+    if(/[Bb]/.test(command)&&preview.options.length<2)return reply('这次只有方案 A，尚未采纳。可以继续调整。');
+    if(/[Aa]/.test(command))showOption(0);
+    if(/[Bb]/.test(command))showOption(1);
+    return adoptPreview();
+  }
+  if(preview&&/^(取消|算了|不要|放弃|还原|回到原方案)(这个|这版|预览|方案)?[。!！]?$/.test(text))return cancelPreview();
+  if(preview&&/^(看看?|换到|切到|对比|按)?(原方案|方案)?[AaBb]$|^原方案$/.test(command))return showOption(/原/.test(command)?-1:/b/i.test(command)?1:0);
+  if(!Design.isMeasured(state)||ui.tool==='calibrate'){
+    const sentences=text.split(/[，,。；;\n]/);
+    const m=sentences[0].replace(/\s/g,'').match(/^(?:高亮的?|这段|这条|实际|墙长|长度|是|约|为|长|有|墙|边)*(\d+\.?\d*)\s*(毫米|mm|米|m|厘米|公分|cm)[。]?(?:长)?$/i);
+    if(m){
+      const mm=+m[1]*(/^(m|米)$/i.test(m[2])?1000:/^(cm|厘米|公分)$/i.test(m[2])?10:1);
+      if(mm<100||mm>200000)return reply('请核对尺寸和单位。支持 100 毫米到 200 米。');
+      if(!ui.calibB&&ui.calibA)return reply('请再点一下第二个端点，然后输入真实长度。');
+      if(!ui.calibB)startCalibration(true);
+      if(!ui.calibB)return reply('先在图上选出这个尺寸对应的两个端点。');
+      if(sentences.length>1&&!keepGoal(sentences.slice(1).join('，')))return;
+      $('#calibModeLen').checked=true;$('#calibLen').value=mm;$('#calibApply').click();
+      return reply(Design.isMeasured(state)?'已按 '+mm+' mm 换算整张图。':'本次没有完成标定，请核对端点和长度。');
+    }
+  }
+  if(/(查看|看看|检查|核实|画出|显示|标出|分析|模拟|查一下).*(通道|动线|通行|走得通)|门间动线|能走通吗|挡路吗/.test(text)&&!/隐藏|关闭|收起/.test(text))return inspectRoutes();
+  if(/(隐藏|关闭|收起).*(动线|通道|试走)/.test(text)){ui.layers.routes=false;renderAll();return reply('已收起动线。');}
+  if(applyRoomNames(text))return;
+  if(guided()&&/^(?:继续|下一步|现在做到哪了|接下来做什么|然后呢)[。?？!！]*$/.test(command)){
+    if(!Design.isMeasured(state))return reply(WALLS.length?'先核对图上高亮边的长度。可以直接告诉我真实尺寸，例如“9.6 米”。':'请先导入户型图，或按原图补画墙线。');
+    if(!WALLS.length||state.design.dirty||!ROOMS.length)return reply('先补齐墙线并重新识别房间。之前的要求仍保存在这里。');
+    renderChat();save();return reviewSpaces();
+  }
+  if(state.design.review&&Design.isMeasured(state)&&/^(确认|没问题|对的|继续)/.test(text)){
+    const extra=text.replace(/^(?:确认|没问题|对的|继续)(?:户型|空间|了)?[，,。\s]*/,'');
+    if(extra&&!keepGoal(extra))return;
+    renderChat();save();return reviewSpaces();
+  }
+  if(/^(?:你好|您好|嗨|hi|hello|你能做什么|怎么用)[！!？?]?$/i.test(text))return reply('可以告诉我预算、常住成员和想改善的地方，也可以直接点选图上物件。',['帮我做一套完整方案','按家具规划全屋电路']);
+  let q=Intent.parse(state,text,selected);
+  const revisionAtStart=revision;
+  if(!q.explicit&&engineModel&&Design.isMeasured(state)&&!state.design.review&&ROOMS.length){
+    const job=++jobId;
+    pending=true;renderChat();
+    const res=await designer({request:text,focus:selectionLabel(),rooms:ROOMS.map(r=>Design.roomName(state,r)),brief:state.design.brief,lastRequest:state.design.lastGoal});
+    if(job!==jobId)return;
+    pending=false;
+    if(revisionAtStart!==revision)return reply('等待期间图纸变了，我保留了你的修改。可以按新图再试一次。',[text]);
+    if(res?.proposal){
+      q=Intent.parse(state,text,selected,res.proposal);
+      if(q.intent==='ask'&&res.proposal.answer&&!/接线|电线|拆墙|承重|断路器|平方线/.test(res.proposal.answer))return reply(res.proposal.answer);
+    }else{
+      engineModel='';$('#engine').textContent='本地规划';
+      return reply('本地模型暂时没有响应，仍可用明确的设计指令继续。',['生成全屋布置方案','规划全屋电路','查看预算明细']);
+    }
+  }
+  if(q.intent==='undo'||q.intent==='redo'){
+    if(preview)return backOption();
+    const undoing=q.intent==='undo';
+    if(!(undoing?undoStack:redoStack).length)return reply('当前没有可以'+(undoing?'撤销':'重做')+'的修改。');
+    undoing?undo():redo();return reply(undoing?'已撤销上一次修改。':'已重做上一次修改。');
+  }
+  if(q.intent==='estimate'){
+    if(q.ambiguous?.length&&!q.global)return handleScopeQuestion(text,q.ambiguous);
+    if(q.unknownRoom&&!q.global)return reply('图纸里没有这个房间，请先在图上核对空间名称。');
+    return quoteReply(q);
+  }
+  if(q.intent==='deliver'||q.intent==='check'){
+    const issues=Design.issues(state);
+    reply(issues.length?'还有 '+issues.length+' 项需要核实。\n'+issues.slice(0,4).map(v=>'· '+v.label).join('\n'):'自动检查没有发现已知遗漏。现场条件仍需要专业复核。',[],preview?[]:[['deliver','打开交付中心']]);
+    if(!preview&&q.intent==='deliver')Delivery.open();
+    return;
+  }
+  if(q.intent==='safety')return reply(Planner.proposals(state,q).ask);
+  if(!Design.isMeasured(state)||state.design.review||!ROOMS.length||state.design.dirty){
+    if(keepGoal(text)){renderChat();save();}
+    return;
+  }
+  const eligible=Design.usable(state);
+  if(q.ambiguous?.length&&!q.global)return handleScopeQuestion(text,q.ambiguous);
+  if(Design.kinds[q.intent]&&!q.room&&!q.global&&eligible.length>1)return handleScopeQuestion(text,eligible);
+  if(q.intent==='ask'&&/面积|多大|几平/.test(text)){
+    return reply(q.room?Design.roomName(state,q.room)+' 的图上净面积是 '+fmt(area(q.room.poly))+' ㎡。':'图上净面积合计 '+fmt(Design.totalArea(state))+' ㎡，共 '+eligible.length+' 个空间。');
+  }
+  const result=Planner.proposals(state,q);
+  if(result.ask){
+    if(result.ambiguous)return handleScopeQuestion(text,result.ambiguous);
+    const actions=result.items?.slice(0,12).map((id,i)=>{
+      const f=getF(id);
+      const room=Design.roomName(state,Design.roomAt(state,f.cx,f.cy));
+      const r=Design.roomAt(state,f.cx,f.cy);
+      const at=r?.at||r&&WallWorkbench.centroid(r.poly);
+      const pos=at?(f.cy<at[1]?'上':'下')+(f.cx<at[0]?'左':'右'):'';
+      const same=result.items.filter(k=>{const m=getF(k);return Design.roomAt(state,m.cx,m.cy)?.id===r?.id;});
+      return ['choose-item-'+id,room+' · '+f.name+' '+Math.round(f.w)+' × '+Math.round(f.d)+' mm'+
+        (same.length>1?' · '+pos+' '+(i+1):'')];
+    })||[];
+    if(result.lockedId)actions.push(['unlock-item-'+result.lockedId,'预览解除锁定']);
+    if(q.unknownRoom)actions.push(['review','核对空间名称']);
+    if(!result.lockedId&&q.intent!=='locked')choiceFollow=text;
+    return reply(result.ask,result.prompts||[],actions);
+  }
+  const prior=preview;
+  const applied=prior?.options[prior.index];
+  if(applied){
+    result.options.forEach(o=>{
+      if((q.picked||q.pt)&&Design.kinds[q.intent])o.focus=q.picked?{kind:'furn',id:q.picked.id}:applied.focus;
+      else o.focus=o.focus||applied.focus;
+      if(prior.options.length>1&&result.options.length===1)o.title=applied.title+' · '+(Intent.names[q.intent]||'追加调整');
+      o.notes=[...new Set([...o.notes,...applied.notes])];
+      o.highlights=[...applied.highlights,...o.highlights];
+      const priorWarnings=applied.warnings.filter(w=>!w.startsWith('已列费用仍超')&&!w.startsWith('已列项目仍超')&&
+        (!w.includes('关联点位待核对')||o.state.design.points.some(p=>Design.linkChanged(o.state,p))));
+      o.warnings=[...new Set([...o.warnings,...priorWarnings])];
+    });
+  }
+  if(switching)await viewReady();
+  if(is3D())await setView('2d');
+  if(revisionAtStart!==revision)return reply('图纸已经更新，请再试一次。',[text]);
+  setTool('select');
+  preview={...result,parent:applied?prior:null,base:prior?.base||JSON.parse(snap()),selection:prior?prior.selection:selected,layer:prior?.layer||currentLayer,original:prior?.original??result.original,index:0};
+  showOption(0);
+}
+$('#composer').onsubmit=e=>{
+  e.preventDefault();const el=$('#request');
+  const value=el.value.trim();
+  if(!value||pending)return el.focus();
+  el.value='';if(narrow())el.blur();submitGoal(value).catch(notifyError);
+};
+$('#request').onkeydown=e=>{
+  if(e.isComposing)return;
+  if(e.key==='Enter'&&!e.shiftKey&&!COARSE){e.preventDefault();$('#composer').requestSubmit();}
+  if(e.key==='Escape'&&preview){e.preventDefault();cancelPreview();}
+};
+
+function editProfile(){
+  const d=state.design;
+  dialog('项目需求与预算',`<form class="dialog-content fields" id="briefForm">
+    <label>项目名称<input name="title" maxlength="72" required value="${esc(state.title)}"></label>
+    <div class="form"><label>常住成员<input name="residents" maxlength="120" placeholder="两大一小" value="${esc(d.residents)}"></label>
+    <label>总预算（元）<input name="target" type="number" min="0" max="100000000" step="0.01" placeholder="暂未确定" value="${d.target||''}"></label>
+    <label>层高（mm）<input name="height" required type="number" min="100" max="20000" value="${d.height}"></label>
+    <label>地面损耗（%）<input name="loss" required type="number" min="0" max="100" step=".1" value="${d.loss}"></label></div>
+    <label>设计要求<textarea name="brief" rows="4" maxlength="600" placeholder="比如周中两人居家办公，喜欢原木，希望尽量保留现有家具">${esc(d.brief)}</textarea></label>
+    <div class="dialog-foot"><button class="btn outline">保存需求</button><button class="btn primary" value="propose">保存并试排</button></div></form>`);
+  $('#briefForm').onsubmit=e=>{
+    e.preventDefault();const data=Object.fromEntries(new FormData(e.target));
+    mutate(()=>{
+      state.title=data.title.trim()||state.title;
+      Object.assign(d,{brief:data.brief.trim(),residents:data.residents.trim(),height:+data.height,loss:+data.loss,target:+data.target});
+    });
+    closeDialog();renderChat();
+    if(e.submitter?.value==='propose')submitGoal(d.brief||'全屋布置方案');
+    else toast('需求已保存');
+  };
+}
+async function historyDialog(){
+  await save();
+  const [list,versions]=await Promise.all([Projects.list('projects'),Projects.list('versions')]);
+  const format=stamp=>new Date(stamp).toLocaleString('zh-CN',{month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'});
+  const row=(rec,version=false)=>{
+    const current=!version&&rec.id===state.projectId;
+    return `<button class="project-row" data-${version?'restore':'project'}="${esc(rec.id)}" ${current?'disabled':''}>${icon(version?'history':'panels-top-left')}<span><strong>${esc(version?rec.title:rec.state.title)}</strong><small>${format(rec.savedAt)} · ${rec.state.furniture.length} 件家具 · ${rec.state.design.points.length} 处点位</small></span>${current?'当前项目':version?'恢复':icon('chevron-right')}</button>`;
+  };
+  dialog('本机项目与版本',`<div class="dialog-content">
+    <div class="section-head"><h3>当前项目的版本</h3>${actionBtn('snapshot','留存此版','plus','textbtn')}</div>
+    ${versions.filter(v=>v.projectId===state.projectId).map(v=>row(v,true)).join('')||'<p class="subtle">采纳提案前会自动留存原方案。你也可以随时存一版。</p>'}
+    <h3>全部项目</h3>${list.map(r=>row(r)).join('')}<p class="subtle">仅保存在这个浏览器，清除网站数据前请导出可编辑副本。</p></div>`);
+  all('[data-project]').forEach(b=>b.onclick=async()=>{try{await openProject(await Projects.load(b.dataset.project));}catch(e){notifyError(e);}});
+  all('[data-restore]').forEach(b=>b.onclick=async()=>{
+    try{
+      const rec=versions.find(v=>v.id===b.dataset.restore);
+      const next=Projects.validate(rec.state);
+      await Projects.snapshot(state,'恢复之前的方案');
+      const before=snap();ui.sel=null;state=fixState(next);hydrateGeometryFromState();commit(before,{freshGeometry:true});
+      closeDialog();fitView();renderAll();reply('已恢复「'+rec.title+'」，可以撤销。');
+    }catch(e){notifyError(e);}
+  });
+}
+function showScope(){
+  dialog('选择设计范围',`<div class="dialog-content"><p class="subtle">也可以直接点选图中的房间、家具或用电点位。</p>
+  <div class="scope-grid"><button data-room-choice="" class="${!ui.sel?'on':''}">${icon('scan-line')}全屋</button>
+    ${Design.usable(state).map(r=>`<button data-room-choice="${r.id}" class="${selectedRoom()?.id===r.id?'on':''}">${esc(Design.roomName(state,r))}${Design.isMeasured(state)&&!state.design.dirty?`<small>${fmt(area(r.poly))} ㎡</small>`:''}</button>`).join('')}</div></div>`);
+  all('[data-room-choice]').forEach(b=>b.onclick=()=>{
+    const id=b.dataset.roomChoice,s=id?{kind:'room',id}:null;
+    if(preview){preview.override=s||{kind:'all'};$('#scope span').textContent=s?state.rooms[id].name:'全屋';}
+    else select(s);
+    closeDialog();$('#request').focus();
+  });
+}
+function help(){
+  dialog('设计助手与设置',`<div class="dialog-content help">
+    <h3>先说怎么住</h3><p>拖入清晰的平面图，告诉我一个真实长度，再核对房间边界。也可以用示例体验。点图中的物件，再说“向右移 20 厘米”或“这里再加两个插座”。</p>
+    <h3>保存取舍与跟进现场</h3><p>说“锁定电视柜”，采纳后让助手保留它。说“厨房加洗碗机”或“只预留洗碗机电源”分别核价。现场可说“记录整改，厨房柜门与设备冲突”，核对后再登记。</p>
+    <h3>比较后再采纳</h3><p>可以在原图和提案之间来回切换。采纳后用 ⌘ / Ctrl + Z 撤销。按 F 适应窗口，V 选择，M 测量，R 旋转，Esc 退出当前操作。</p>
+    <h3>模型和数据</h3><p>常见指令由本机规则规划。${engineModel?'当前语言模型为 '+esc(engineModel)+'，用于理解其他表述。':'未连接语言模型，可继续使用规则规划。'} 本机模型只接收本次要求、空间名称、选择和需求摘要。图片默认仅在浏览器中分析，另行选择服务时会提示。</p>
+    <label class="row"><input type="checkbox" id="modelSwitch" ${allowModel()?'checked':''}>允许使用本机语言模型</label>
+    <label class="row">基础绘图工具语言<select id="toolLang">${controls([['zh','简体中文'],['zht','繁體中文'],['en','English']],LANG)}</select></label>
+    <p class="subtle">图纸和估算用于设计沟通。结构、燃气、防水、用电回路与现场施工必须由专业人员复核。</p>
+    <div class="dialog-foot">${actionBtn('recheck','重新检测模型','refresh-cw')}${actionBtn('close','知道了','','btn primary')}</div></div>`);
+  if(StudioFiles.bundled){
+    const setting=$('#modelSwitch').closest('label');
+    setting.previousElementSibling.textContent='这是单文件离线版。浏览器在本地分析图片和明确的设计指令。重要修改请导出可编辑副本，移动或更名本文件可能影响本机存档。';
+    setting.hidden=true;
+    $('#modal [data-action="recheck"]').hidden=true;
+  }
+  $('#modelSwitch').onchange=async e=>{
+    try{localStorage.setItem('studio-model',e.target.checked?'on':'off');}catch{return toast('浏览器阻止保存设置');}
+    await checkEngine();help();
+  };
+  $('#toolLang').onchange=e=>{
+    LANG=e.target.value;
+    try{localStorage.setItem(LANG_KEY,LANG);}catch{}
+    buildLib();renderAll();
+  };
+}
+function shareDialog(){
+  const api=FloorplanCloud.apiBase();
+  dialog('分享户型结构',`<div class="dialog-content"><p>将墙线、门窗、比例和空间名称保存到 <b>${esc(api)}</b>。不包含底图、对话、采购与个人需求。</p><p>持有链接且能访问该服务的人都可以查看。本机地址只能在本机打开。</p>
+    <div class="dialog-foot">${actionBtn('close','取消')}${actionBtn('send-share','创建结构链接','share-2','btn primary')}</div></div>`);
+}
+async function createShare(){
+  const geometry=WallWorkbench.packGeometry(WALLS,ROOMS.map(r=>({id:r.id,at:r.at,poly:r.poly,mat:r.mat,name:Design.roomName(state,r),counted:r.counted})),packGeomMeta());
+  const {id}=await FloorplanCloud.saveProject({geometry,title:'户型结构'});
+  const link=new URL('share.html',location.href);link.searchParams.set('id',id);
+  if(FloorplanCloud.apiBase()!==FloorplanAiDraft.DEFAULT_API)link.searchParams.set('api',FloorplanCloud.apiBase());
+  dialog('户型结构链接',`<div class="dialog-content fields"><input readonly aria-label="分享链接" id="sharing" value="${esc(link.href)}"><button id="copyLink" class="btn primary">复制链接</button></div>`);
+  $('#copyLink').onclick=async()=>toast(await FloorplanCloud.copyText(link.href)?'链接已复制':'请选中文本手动复制');
+}
+const actions={
+  'close':closeDialog,'close-tray':closeDrawers,'more-styles':()=>{stylePage=1-stylePage;renderChat();},
+  'edit-pending':()=>editPending(),
+  'new-chat':()=>{stopThinking();chat=[];resumeProject=state.design.decisions.length>0||state.design.defects.length>0;choiceFollow=null;renderChat();save();},
+  'chat':()=>{document.body.classList.toggle('no-chat');syncWorkspace();},'expand-chat':()=>{$('#sheetToggle').setAttribute('aria-expanded',String(document.body.classList.toggle('big-chat')));},
+  'compare':()=>Compare.show(),'stop':stopThinking,'adopt':adoptPreview,'back-option':backOption,'discard':cancelPreview,'scope':showScope,'undo':undo,
+  'upload':()=>$('#imageIn').click(),'import':()=>$('#fileIn').click(),'sample':()=>openProject(sampleProject()),'practice':practiceProject,
+  'blank':async()=>{await openProject({state:emptyProject()});drawer('build');},
+  'profile':editProfile,'history':historyDialog,'help':help,'recheck':async()=>{await checkEngine();help();},
+  'snapshot':async()=>{await Projects.snapshot(state,'手动留存 · '+state.title);await historyDialog();},
+  'site':()=>Delivery.open('tasks'),'auto-points':()=>submitGoal('按家具位置规划全屋电路'),
+  'deliver':()=>Delivery.open(),'budget':()=>Delivery.open('budget'),'materials':()=>Delivery.open('hard'),
+  'shopping':()=>Delivery.open('soft'),'electric-list':()=>Delivery.open('electric'),
+  'backup':()=>Delivery.backup(),'cloud':shareDialog,'send-share':createShare,'cv':rerunCV,
+  'scale':()=>startCalibration(true),'custom-scale':()=>startCalibration(false),
+  'openings':()=>{closeDrawers();Openings.edit(state.design.review);},
+  'hide-routes':()=>{ui.layers.routes=false;renderAll();},
+  'annotations':Annotations.read,'review':reviewSpaces,'correct':()=>{closeDialog();drawer('build');},
+  'draw':()=>{closeDrawers();setTool('drawwall');},
+  'rebuild':rebuild,'clear-measures':()=>mutate(()=>state.measures=[]),
+  'rotate':()=>rotateSel(90),'copy':duplicateSel,'remove':deleteSel,'deselect':()=>select(null),
+  'retrace':()=>{$('#wbRedrawSeg').click();closeDrawers();},'demolish':()=>toggleWall(ui.sel.id),
+  'clear-wall':()=>{
+    if(!confirm('清空当前墙体、房间和门窗？家具与点位保留，可撤销。'))return;
+    mutate(()=>{
+      ui.sel=null;ui.selWalls.clear();WALLS=[];ROOMS=[];clearOpenings();
+      GEOM_SOURCE='custom';state.rooms={};state.demolished=[];state.design.dirty=false;
+      persistGeometry();
+    });
+    renderChat();
+  }
+};
+async function dispatch(e){
+  const b=e.target.closest('button');
+  if(!b||b.disabled)return;
+  const data=b.dataset,action=data.action;
+  if(b.closest('details.menu'))$('details.menu').open=false;
+  if(data.view)return changeLayer(data.view);
+  if(data.option!=null)return showOption(+data.option);
+  if(data.prompt)return submitGoal(data.prompt);
+  if((action?.startsWith('choose-item-')&&choiceFollow)||action?.startsWith('unlock-item-')){
+    const sel={kind:'furn',id:action.slice('choose-item-'.length)};
+    if(!getF(sel.id))return toast('物件已变更，请重新选择');
+    select(sel);
+    const unlock=action.startsWith('unlock-item-');
+    return submitGoal(unlock?'解除锁定':choiceFollow,{selection:sel,resume:!unlock});
+  }
+  if(action?.startsWith('choose-room-')&&choiceFollow){
+    const sel={kind:'room',id:action.slice('choose-room-'.length)};select(sel);
+    return submitGoal(choiceFollow,{selection:sel,resume:true});
+  }
+  if(action&&preview&&!['stop','hide-routes','compare','adopt','back-option','discard','scope','close','chat','expand-chat','close-tray','help','recheck'].includes(action)){
+    showAssistant();return toast('先采纳或放弃当前预览');
+  }
+  if(action?.startsWith('room-cost-')){
+    const id=action.slice('room-cost-'.length);
+    if(!state.geometry.rooms.some(r=>r.id===id))return toast('空间已变化，请重新选择');
+    return Delivery.open('budget',id);
+  }
+  if(action&&Object.hasOwn(actions,action))return actions[action]();
+  if(data.tool){closeDrawers();if(!preview)select(null);setTool(data.tool);drawOverlay();}
+  if(data.drawer){
+    if(data.drawer==='electric'&&currentLayer!=='electric')await changeLayer('electric');
+    drawer(data.drawer===panelKey?null:data.drawer);
+  }
+  if(data.kind&&Object.hasOwn(Design.kinds,data.kind)){
+    closeDrawers();select(null);pointKind=data.kind;setTool('point');
+  }
+  if(data.layer){
+    if(data.layer==='routes'&&!ui.layers.routes){closeDrawers();showAssistant();return inspectRoutes();}
+    ui.layers[data.layer]=!ui.layers[data.layer];
+    if(data.layer==='furn'&&!ui.layers.furn&&ui.sel?.kind==='furn')select(null);
+    renderAll();
+  }
+}
+document.addEventListener('click',e=>dispatch(e).catch(notifyError));
+async function initialize(){
+  buildDefs();buildLib();syncFullscreen();
+  let rec,invalid=false;
+  if(StudioFiles.bundled){
+    for(const control of all('[data-action="cloud"],[data-action="cv"]'))control.hidden=true;
+  }
+  const copy=!StudioFiles.bundled&&new URLSearchParams(location.search).get('copy');
+  if(copy&&/^[\w-]{1,90}$/.test(copy)){
+    try{
+      const shared=await FloorplanCloud.loadProject(copy);
+      const s=emptyProject('户型结构 · 本机副本');
+      s.geometry=shared.geometry;s.design.knownScale=s.geometry.source==='template'||!!s.geometry.calib;
+      s.design.review=true;rec={state:Projects.validate(s)};
+      history.replaceState(null,'',location.pathname);
+    }catch{toast('无法导入分享的户型，已保留本机项目');}
+  }
+  if(!rec)try{rec=await Projects.initial();}catch{invalid=true;}
+  if(rec?.image?.imageDataUrl&&!rec.state)await readDrawing(null,rec.image);
+  else await openProject(rec?.state?rec:sampleProject());
+  if(invalid)toast('之前的方案无法读取，已保留原始存档。可从项目菜单导入备份。');
+  checkEngine();Annotations.check();
+}
+initialize().catch(e=>{console.error(e);toast('加载失败，请检查方案文件或浏览器存储');});

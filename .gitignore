@@ -5,3 +5,5 @@ server/.env
 *.log
 server/.venv/
 server/data/
+
+/dist/

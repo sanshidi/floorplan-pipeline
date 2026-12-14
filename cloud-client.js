@@ -20,7 +20,7 @@
   function headers(extra) {
     const h = Object.assign({ 'Content-Type': 'application/json' }, extra || {});
     try {
-      const k = localStorage.getItem('FP_API_KEY') || '';
+      const k = global.FloorplanAiDraft?.apiKey()||'';
       if (k) h['X-API-Key'] = k;
     } catch (_) {}
     return h;
@@ -82,9 +82,9 @@
       ta.style.left = '-9999px';
       document.body.appendChild(ta);
       ta.select();
-      document.execCommand('copy');
+      const copied=document.execCommand('copy');
       document.body.removeChild(ta);
-      return true;
+      return !!copied;
     } catch (_) {
       return false;
     }

@@ -2,166 +2,225 @@
 <html lang="zh-CN">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-  <meta name="theme-color" content="#2a5c4f">
-  <title>户型临摹工作台</title>
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="theme-color" content="#f8f9f7">
+  <link rel="icon" type="image/svg+xml" href="./assets/mark.svg">
+  <title>间序 · AI 家装设计</title>
+  <link rel="stylesheet" href="./vendor/lucide/icons.css">
   <link rel="stylesheet" href="./styles.css">
+  <link rel="stylesheet" href="./studio/canvas.css">
+  <link rel="stylesheet" href="./studio/delivery.css">
+  <script type="importmap">
+    {"imports":{"three":"./vendor/three/three.module.min.js","three/addons/":"./vendor/three/"}}
+  </script>
 </head>
 <body>
-  <div class="wrap">
-    <header class="top">
-      <div class="brand">
-        <h1>户型临摹工作台</h1>
-        <p>上传户型图 → 标定比例 → 描摹墙体 → 选材质 → 2D/3D 布置 → <span class="nowrap">按真实面积估造价</span></p>
-      </div>
-      <span class="badge">纯浏览器 · 可校准临摹</span>
-    </header>
-
-    <div class="notice">
-      <strong>业主流程</strong>
-      上传户型图后，设计器默认按你的图空白临摹（不自动识墙）。依次：标定真实尺寸 → 画墙 → 放门窗 → 识别房间估造价 → 布置家具与 3D 漫游。也可点「从样板开始」用内置三居室试用。
-      <div class="flow">
-        <span>① 上传图纸</span>
-        <span>② 选材质</span>
-        <span>③ 临摹墙体</span>
-        <span>④ 布置 · 3D</span>
-        <span>⑤ 看造价导出</span>
-      </div>
-    </div>
-
-    <nav class="steps" id="stepNav" aria-label="步骤"></nav>
-
-    <!-- 1 上传 -->
-    <section class="panel" data-panel="upload">
-      <h2>1. 上传户型图</h2>
-      <p class="lead">支持 PNG / JPG / WEBP。图片仅保存在本机浏览器，不会上传到服务器。上传后进入设计器，即可对着底图标定与描墙。</p>
-      <div class="drop" id="dropZone" tabindex="0" role="button" aria-label="上传户型图">
-        <input type="file" id="fileInput" accept="image/png,image/jpeg,image/webp,image/*">
-        <div>
-          <strong>拖拽图片到此处</strong>，或点击选择文件
-          <div class="meta" style="margin-top:6px">建议清晰的平面户型图，便于对照描摹与布置</div>
-        </div>
-      </div>
-      <div class="preview-box hidden" id="previewBox">
-        <img id="previewImg" alt="户型图预览">
-        <div>
-          <div class="meta" id="previewMeta"></div>
-          <div class="row">
-            <button class="btn danger" type="button" id="clearImage">清除图片</button>
-            <button class="btn primary" type="button" id="goDesignNow">进入设计器临摹 →</button>
-            <button class="btn" type="button" data-goto="rooms">可选：样板 / 材质</button>
-          </div>
-        </div>
-      </div>
-      <div class="row" id="skipUploadRow">
-        <button class="btn" type="button" data-goto="rooms">暂不上传，直接用样板 →</button>
-      </div>
-    </section>
-
-    <!-- 2 房间 -->
-    <section class="panel hidden" data-panel="rooms">
-      <h2>2. 起步方式与房间</h2>
-      <p class="lead">上传了图纸时，默认「按我的图临摹」。若只想试用，可选「从样板开始」。下方房间勾选主要用于套用地面材质；自建墙后点「识别房间」会按封闭区域重算面积与造价。</p>
-      <div class="howto">
-        <div class="step-card"><b>按我的图临摹</b><span>设计器清空样板墙，对着底图标定 → 画墙 → 放门窗</span></div>
-        <div class="step-card"><b>从样板开始</b><span>加载内置三居室，可对着底图微调或拆非承重墙</span></div>
-        <div class="step-card"><b>造价怎么算</b><span>识别后的房间面积 × 地面单价 × 1.05 损耗</span></div>
-      </div>
-      <div class="cards" id="templateCards"></div>
-      <h3>房间勾选（套材质用）</h3>
-      <div class="chips" id="roomChips"></div>
-      <div class="row" style="margin-top:14px">
-        <button class="btn" type="button" data-goto="upload">← 上一步</button>
-        <button class="btn" type="button" id="selectAllRooms">全选房间</button>
-        <button class="btn" type="button" id="clearRooms">清空勾选</button>
-        <button class="btn primary" type="button" data-goto="materials">下一步：选材质 →</button>
-      </div>
-    </section>
-
-    <!-- 3 材质 -->
-    <section class="panel hidden" data-panel="materials">
-      <h2>3. 地面 / 墙面材质</h2>
-      <p class="lead">从常用地面与墙面效果中挑选。地面带单价，进入设计器后按面积 ×1.05 损耗估算造价。</p>
-      <div class="mat-section">
-        <h3>地面材质（单选 · 将应用到已选房间）</h3>
-        <div class="chips" id="floorChips"></div>
-      </div>
-      <div class="mat-section">
-        <h3>墙面材质（单选 · 墙漆 / 贴面）</h3>
-        <div class="chips" id="wallChips"></div>
-      </div>
-      <label class="chip" style="margin-top:8px;cursor:pointer">
-        <input type="checkbox" id="clearFurniture" style="margin-right:6px">
-        进入设计器时清空样板自带家具（从空白布置开始）
-      </label>
-      <div class="row" style="margin-top:14px">
-        <button class="btn" type="button" data-goto="rooms">← 上一步</button>
-        <button class="btn primary" type="button" data-goto="design">下一步：进入设计器 →</button>
-      </div>
-    </section>
-
-    <!-- 4 设计 -->
-    <section class="panel hidden" data-panel="design">
-      <h2>4. 临摹与设计</h2>
-      <p class="lead">设计器顶栏：有底图时点「按我的图临摹」，再标定 → 画墙 → 放门窗 → 识别房间。可用「底图在上」对照描摹。完成后拖家具、看造价，切 3D；漫游前需有入户门。</p>
-      <div class="howto" style="margin-bottom:12px">
-        <div class="step-card"><b>标定比例</b><span>点外墙长边两端填 mm；无尺寸可改用建筑面积㎡反推</span></div>
-        <div class="step-card"><b>画墙 / 门窗</b><span>连续折线画墙（回车结束）；默认15°磁吸，Shift=斜墙；再点墙放门窗</span></div>
-        <div class="step-card"><b>识别房间</b><span>按封闭区域生成面积，供造价使用</span></div>
-        <div class="step-card"><b>从样板开始</b><span>随时加载内置三居室墙体试用</span></div>
-      </div>
-      <div class="row" style="margin-bottom:10px">
-        <button class="btn" type="button" data-goto="materials">← 返回材质</button>
-        <button class="btn primary" type="button" id="openEditor">在本页打开 / 刷新设计器</button>
-        <button class="btn" type="button" id="openEditorTab">新标签打开设计器</button>
-        <button class="btn" type="button" data-goto="export">去结果与导出 →</button>
-      </div>
-      <div class="editor-frame-wrap">
-        <iframe id="editorFrame" title="户型设计器" src="about:blank"></iframe>
-      </div>
-      <p class="footer-note">设计器同源嵌入（./editor.html）。若 iframe 过矮，可用「新标签打开」获得全屏体验，数据仍写回同一本机浏览器。</p>
-    </section>
-
-    <!-- 5 导出 -->
-    <section class="panel hidden" data-panel="export">
-      <h2>5. 结果与导出</h2>
-      <p class="lead">下方汇总本次临摹与地面造价（按各材质面积分别列出）。需要备份时可下载 JSON；平面/3D 图片请在设计器「文件 → 导出图片」。</p>
-      <div class="job-grid" id="jobStats"></div>
-      <h3 style="margin:16px 0 8px;font-size:1rem">地面材质造价明细</h3>
-      <div id="floorBreakdown" class="floor-breakdown"></div>
-      <h3 style="margin:16px 0 8px;font-size:1rem">作业备份（本机存档）</h3>
-      <textarea class="json-box" id="jobJson" readonly></textarea>
-      <div class="row">
-        <button class="btn primary" type="button" id="downloadBundle">下载本地包</button>
-        <button class="btn" type="button" id="downloadJob">下载备份 JSON</button>
-        <button class="btn" type="button" id="copyJob">复制备份内容</button>
-        <button class="btn" type="button" data-goto="design">← 回到设计器</button>
-        <button class="btn danger" type="button" id="resetAll">清空本机作业与方案</button>
-      </div>
-      <p class="footer-note">「下载本地包」生成 ZIP（plan.json + 可选底图 + README），不依赖云服务。平面/3D 图片也可在设计器「文件」菜单导出。</p>
-    </section>
-
-    <!-- 能力说明：折叠，不挡主路径 -->
-    <details class="panel cap-details">
-      <summary>开发说明（可选）</summary>
-      <p class="lead">本地静态页；不连接外部 SaaS。不自动识墙。</p>
-      <div class="matrix">
-        <table class="cap">
-          <thead>
-            <tr><th>能力</th><th>说明</th><th>状态</th></tr>
-          </thead>
-          <tbody>
-            <tr><td>上传户型图参照</td><td>作为 2D 底图，可调透明度</td><td>可用</td></tr>
-            <tr><td>临摹画墙 / 门窗</td><td>标定、正交墙、放门窗、识别房间</td><td>可用</td></tr>
-            <tr><td>2D / 3D 布置</td><td>家具拖放、鸟瞰与漫游（需入户门）</td><td>可用</td></tr>
-            <tr><td>地面造价</td><td>面积 × 单价 × 1.05</td><td>可用</td></tr>
-            <tr><td>自动识图建墙</td><td>未实现</td><td>不做</td></tr>
-          </tbody>
-        </table>
+<div class="app">
+  <header class="topbar">
+    <div class="logo"><span class="mark" data-icon="box"></span>间序</div>
+    <span class="divider"></span>
+    <details class="menu project-menu">
+      <summary aria-label="项目菜单" title="切换项目与方案"><strong id="schemeTitle">三室两厅两卫</strong><span id="sampleTag" class="sample-tag">示例</span><i data-icon="chevron-down"></i></summary>
+      <div class="menu-pop">
+        <button data-action="profile"><i data-icon="notebook-pen"></i>项目需求与预算</button>
+        <button data-action="history"><i data-icon="history"></i>本机项目与版本</button>
+        <hr>
+        <button data-action="upload"><i data-icon="image-plus"></i>从户型图新建</button>
+        <button data-action="practice"><i data-icon="scan"></i>载入带门洞的练习图</button>
+        <button data-action="blank"><i data-icon="square-dashed"></i>新建空白户型</button>
+        <button data-action="sample"><i data-icon="house"></i>新建三居室示例</button>
+        <button data-action="import"><i data-icon="folder-open"></i>导入方案 JSON</button>
+        <hr>
+        <button data-action="backup"><i data-icon="file-down"></i>保存可编辑副本</button>
+        <button data-action="cloud"><i data-icon="share-2"></i>分享户型结构</button>
+        <button data-action="help"><i data-icon="circle-help"></i>使用帮助与设置</button>
       </div>
     </details>
-  </div>
-  <script src="./zip-store.js"></script>
-  <script src="./app.js"></script>
+    <div class="flex"></div>
+    <span class="saved" id="saved" role="status"><i data-icon="check-check"></i><span>本机项目</span></span>
+    <button class="icon-btn hide-small" data-action="history" aria-label="版本记录" title="本机项目与版本"><i data-icon="history"></i></button>
+    <span class="divider hide-small"></span>
+    <button class="btn outline" data-action="upload" aria-label="导入户型图"><i data-icon="upload"></i><span>导入户型图</span></button>
+    <button class="btn primary" data-action="deliver"><i data-icon="package-open"></i><span>交付中心</span></button>
+    <input id="imageIn" type="file" accept="image/jpeg,image/png,image/webp" hidden>
+    <input id="fileIn" type="file" accept=".json,application/json" hidden>
+  </header>
+  <main id="stage" data-layer="layout" aria-label="设计画布">
+    <svg id="plan" class="tool-select" role="img" aria-label="可编辑户型平面图" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
+      <defs id="defs"></defs>
+      <image id="refBg" opacity=".58" preserveAspectRatio="xMidYMid meet" style="display:none" pointer-events="none"/>
+      <g id="gGrid"></g>
+      <g id="gRooms"></g>
+      <g id="gFurn"></g>
+      <g id="gWalls"></g>
+      <g id="gOpen"></g>
+      <g id="gLabels" pointer-events="none"></g>
+      <g id="gDims" pointer-events="none"></g>
+      <g id="gPower"></g>
+      <g id="gMeasure" pointer-events="none"></g>
+      <g id="gPreview" pointer-events="none"></g>
+      <g id="gChanges" pointer-events="none"></g>
+      <g id="gSel"></g>
+    </svg>
+    <div id="view3d">
+      <div id="walkOverlay"><div><h3>漫游模式</h3><p id="wo1"></p><p id="wo2"></p><p id="wo3"></p></div></div>
+      <div id="cross"></div><div id="joy"><i></i></div>
+      <button class="btn primary" id="walkExit">退出漫游</button>
+      <div id="hint3d"></div>
+    </div>
+    <div id="topTools">
+      <div class="floatbox history-tools">
+        <button id="undo" class="icon-btn" aria-label="撤销" title="撤销 ⌘Z"><i data-icon="undo-2"></i></button>
+        <button id="redo" class="icon-btn" aria-label="重做" title="重做 ⇧⌘Z"><i data-icon="redo-2"></i></button>
+      </div>
+      <nav class="floatbox views" aria-label="方案视图" id="viewSeg">
+        <button data-view="layout" class="on"><i data-icon="panels-top-left"></i>平面</button>
+        <button data-view="electric"><i data-icon="zap"></i>电路</button>
+        <button data-view="hard"><i data-icon="paint-roller"></i>硬装</button>
+        <button data-view="soft"><i data-icon="sofa"></i>软装</button>
+        <span class="divider"></span>
+        <button data-view="3d"><i data-icon="box"></i>3D</button>
+      </nav>
+      <button id="fullscreen" class="floatbox icon-btn" title="全屏" aria-label="全屏"><i data-icon="maximize"></i></button>
+    </div>
+    <nav class="floatbox toolbar only2d" id="tools" aria-label="精调工具">
+      <button class="icon-btn on" data-tool="select" aria-label="选择" title="选择与移动 V"><i data-icon="mouse-pointer-2"></i></button>
+      <button class="icon-btn" data-tool="pan" aria-label="平移" title="平移画布"><i data-icon="hand"></i></button>
+      <button class="icon-btn" data-tool="measure" aria-label="测量" title="测量 M"><i data-icon="ruler"></i></button>
+      <hr>
+      <button class="icon-btn" data-drawer="build" aria-label="户型与墙体" title="标定、墙体与门窗"><i data-icon="pencil-ruler"></i></button>
+      <button class="icon-btn" data-drawer="items" aria-label="家具库" title="家具与设备"><i data-icon="armchair"></i></button>
+      <button class="icon-btn" data-drawer="electric" aria-label="添加点位" title="用电需求点位"><i data-icon="plug-zap"></i></button>
+      <hr>
+      <button class="icon-btn" data-drawer="layers" aria-label="图层" title="图层与比例"><i data-icon="layers-3"></i></button>
+    </nav>
+    <div id="tray" class="floatbox" hidden>
+      <div class="tray-head"><strong id="trayTitle"></strong><button class="icon-btn" data-action="close-tray" aria-label="关闭工具面板"><i data-icon="x"></i></button></div>
+      <aside class="tray-body lib" data-tray="items" hidden>
+        <label class="search"><i data-icon="search"></i><input type="search" id="search" aria-label="搜索家具" placeholder="搜索家具或家电"></label>
+        <div id="itemCats" class="pills"></div><div id="lib"></div>
+        <button class="btn danger" id="clearAll">清空布置</button>
+      </aside>
+      <aside class="tray-body" data-tray="build" id="wbTools" hidden>
+        <div id="geomBadge" class="subtle"></div>
+        <div class="toolset">
+          <button data-wb="calibrate"><i data-icon="scaling"></i>标定比例</button>
+          <button data-action="rebuild" id="wbRebuildRooms"><i data-icon="scan"></i>识别房间</button>
+          <button data-wb="drawwall"><i data-icon="pencil-line"></i>连续画墙</button>
+          <button data-wb="erasewall"><i data-icon="eraser"></i>删构件</button>
+          <button data-wb="placeentry"><i data-icon="door-open"></i>入户门</button>
+          <button data-action="openings"><i data-icon="clipboard-check"></i>核对门洞</button>
+          <button data-wb="placedoor"><i data-icon="door-closed"></i>放门</button>
+          <button data-wb="placewin"><i data-icon="panels-left-bottom"></i>放窗</button>
+          <button data-wb="demolish"><i data-icon="hammer"></i>拆改意向</button>
+          <button id="wbAngleSnap">15° 磁吸</button><button id="wbAlignOrtho">正交对齐</button>
+          <button id="wbRedrawSeg">重画此段</button><button data-action="clear-wall" class="danger">清空墙体</button>
+        </div>
+        <div class="subtle">底图无法判断承重性质，所有拆改都需专业鉴定和审批。</div>
+        <div id="underlayTools">
+          <h4>参考底图</h4>
+          <label class="range">透明度 <input type="range" id="refOpacity" min="0" max="100" value="58"><span id="refOpVal">58%</span></label>
+          <div class="toolset"><button id="toggleRefOnTop">底图在上</button><button id="toggleRef">隐藏底图</button></div>
+          <button data-action="cv" id="wbAiDraft" class="btn outline wide">用识墙服务重新分析</button>
+        </div>
+      </aside>
+      <aside class="tray-body" data-tray="layers" hidden>
+        <div id="layers">
+          <button data-layer="dims">尺寸标注</button><button data-layer="labels">空间标签</button>
+          <button data-layer="furn">家具设备</button><button data-layer="grid">米制网格</button>
+          <button data-layer="bearing">标示承重墙</button><button data-layer="wallSnap">贴墙吸附</button>
+          <button data-layer="power">叠加点位</button>
+          <button data-layer="routes">门间动线</button>
+        </div>
+        <div class="toolset"><button id="s60">1:60</button><button id="s100">1:100</button></div>
+        <button class="btn outline wide" data-action="clear-measures">清除测量线</button>
+      </aside>
+      <aside class="tray-body" data-tray="electric" id="pointTools" hidden></aside>
+      <aside class="tray-body" data-tray="properties" id="panel" hidden></aside>
+      <aside class="tray-body" data-tray="scene" hidden>
+        <div class="toolset" id="modes3d"><button class="btn on" data-mode="orbit">鸟瞰</button><button class="btn" data-mode="walk">漫游</button></div>
+        <div class="toolset"><button id="vIso">斜视</button><button id="vTop">俯视</button>
+          <button data-cut="full">全高墙</button><button data-cut="1.2" class="on">剖切墙</button></div>
+        <div class="toolset" id="toggles3d"><button class="btn on" data-t="furn">家具</button><button class="btn on" data-t="labels">房间名</button><button class="btn" data-t="night">夜景</button></div>
+        <label class="range">日照 <input type="range" id="sun" min="7" max="18" step=".25" value="10"><span id="sunT">10:00</span></label>
+        <h4>跳到房间</h4><div id="roomList"></div>
+      </aside>
+    </div>
+    <div id="calibPrompt" class="floatbox">
+      <div class="row"><strong>标定图纸</strong><div class="flex"></div><button class="icon-btn" id="calibCancel" aria-label="取消标定"><i data-icon="x"></i></button></div>
+      <label><input type="radio" name="calibMode" id="calibModeLen" value="len" checked>两点长度</label>
+      <label><input type="radio" name="calibMode" id="calibModeArea" value="area">面积反推</label>
+      <p id="calibHint" class="subtle">请在画布上点选已知长度的两个端点。</p>
+      <div class="row"><input id="calibLen" type="number" min="100" max="200000" aria-label="实际长度（毫米）" placeholder="真实长度 mm">
+      <input id="calibArea" type="number" min="1" max="10000" step="0.1" placeholder="面积 ㎡" aria-label="建筑面积" hidden>
+      <button class="btn primary" id="calibApply">应用</button></div>
+    </div>
+    <div id="modehint" role="status"></div>
+    <div id="fab" class="floatbox"></div>
+    <div id="overlayActions"></div>
+    <div id="readout" class="only2d">
+      <span id="sbText">1 m</span><div id="sbBar"></div>
+    </div>
+    <button class="floatbox only3d" data-drawer="scene" id="sceneOptions"><i data-icon="sliders-horizontal"></i>视角与漫游</button>
+    <div class="floatbox zoom only2d">
+      <button id="zoomOut" class="icon-btn" aria-label="缩小"><i data-icon="minus"></i></button>
+      <button id="zoomPct" title="恢复适应比例">100%</button>
+      <button id="zoomIn" class="icon-btn" aria-label="放大"><i data-icon="plus"></i></button>
+      <span class="divider"></span>
+      <button id="fit" class="icon-btn" aria-label="适应窗口" title="适应窗口 F"><i data-icon="scan"></i></button>
+    </div>
+    <button id="openChat" class="floatbox" data-action="chat"><i data-icon="sparkles"></i>设计助手</button>
+    <div id="dropNotice" hidden>松开图片，开始新项目</div>
+  </main>
+  <aside class="assistant" aria-label="设计助手">
+    <div class="assistant-head">
+      <i data-icon="sparkles"></i><h2>设计助手</h2>
+      <button id="engine" data-action="help" title="工作模式与隐私">本地规划</button>
+      <div class="flex"></div>
+      <button id="sheetToggle" class="icon-btn" data-action="expand-chat" aria-expanded="false" aria-label="展开或收起助手"><i data-icon="chevron-up"></i></button>
+      <button class="icon-btn" data-action="new-chat" title="新对话" aria-label="新对话"><i data-icon="square-pen"></i></button>
+      <button class="icon-btn" data-action="chat" title="收起设计助手" aria-label="收起设计助手"><i data-icon="panel-right-close"></i></button>
+    </div>
+    <div id="messages" role="log" aria-live="polite" aria-label="设计对话"></div>
+    <div id="choice"></div>
+    <div class="composer-area">
+      <form id="composer">
+        <div id="selectionTag"></div>
+        <textarea id="request" rows="2" maxlength="600" aria-label="描述设计需求" placeholder="说说你的想法，或选中图上区域告诉我怎么改…"></textarea>
+        <div class="row">
+          <button class="icon-btn" type="button" data-action="upload" title="上传新户型图" aria-label="上传新户型图"><i data-icon="plus"></i></button>
+          <button class="scope" id="scope" type="button" data-action="scope"><i data-icon="scan-line"></i><span>全屋</span><i data-icon="chevron-down"></i></button>
+          <div class="flex"></div>
+          <button class="send" type="submit" aria-label="发送需求" title="发送 Enter"><i data-icon="arrow-up"></i></button>
+        </div>
+      </form>
+    </div>
+  </aside>
+</div>
+<dialog id="modal" aria-labelledby="modalTitle"><div id="modalBody"></div></dialog>
+<div id="toast" role="status"></div>
+<script src="./wall-workbench.js"></script>
+<script src="./ai-draft-client.js"></script>
+<script src="./cloud-client.js"></script>
+<script src="./zip-store.js"></script>
+<script src="./studio/resources.js"></script>
+<script src="./studio/catalog.js"></script>
+<script src="./studio/locale.js"></script>
+<script src="./studio/trace.js"></script>
+<script src="./studio/design.js"></script>
+<script src="./studio/circulation.js"></script>
+<script src="./studio/intent.js"></script>
+<script src="./studio/brief.js"></script>
+<script src="./studio/equipment.js"></script>
+<script src="./studio/planner.js"></script>
+<script src="./studio/projects.js"></script>
+<script src="./studio/editor.js"></script>
+<script src="./studio/drawing.js"></script>
+<script src="./studio/site.js"></script>
+<script src="./studio/delivery.js"></script>
+<script src="./studio/compare.js"></script>
+<script src="./studio/openings.js"></script>
+<script src="./studio/annotations.js"></script>
+<script src="./app.js"></script>
 </body>
 </html>

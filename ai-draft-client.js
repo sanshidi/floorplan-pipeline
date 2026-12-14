@@ -23,7 +23,12 @@
   }
 
   function apiKey() {
-    try { return localStorage.getItem('FP_API_KEY') || ''; } catch (_) { return ''; }
+    try {
+      // 分享链接上的临时服务地址不继承当前用户为其他服务保存的密钥。
+      const saved=global.FP_API||localStorage.getItem('FP_API')||DEFAULT_API;
+      if(new URL(saved,location.href).origin!==new URL(apiBase(),location.href).origin)return '';
+      return localStorage.getItem('FP_API_KEY') || '';
+    } catch (_) { return ''; }
   }
 
   function headers(extra) {

@@ -50,57 +50,9 @@ function nameRooms(rooms) {
   }));
 }
 
-/**
- * Find gaps along nearly-collinear wall endpoints that look like door openings (~0.7–1.2m).
- */
-function guessDoorGaps(walls) {
-  const pts = [];
-  walls.forEach((w, wi) => {
-    pts.push({ x: w[0], y: w[1], wi, end: 0 });
-    pts.push({ x: w[2], y: w[3], wi, end: 1 });
-  });
-  const doors = [];
-  const used = new Set();
-  for (let i = 0; i < pts.length; i++) {
-    for (let j = i + 1; j < pts.length; j++) {
-      if (pts[i].wi === pts[j].wi) continue;
-      const key = [i, j].sort().join('-');
-      if (used.has(key)) continue;
-      const dx = pts[j].x - pts[i].x;
-      const dy = pts[j].y - pts[i].y;
-      const dist = Math.hypot(dx, dy);
-      if (dist < 700 || dist > 1300) continue;
-      // check walls are roughly collinear / same direction
-      const wA = walls[pts[i].wi];
-      const wB = walls[pts[j].wi];
-      const ax = wA[2] - wA[0], ay = wA[3] - wA[1];
-      const bx = wB[2] - wB[0], by = wB[3] - wB[1];
-      const la = Math.hypot(ax, ay) || 1, lb = Math.hypot(bx, by) || 1;
-      const dot = Math.abs((ax * bx + ay * by) / (la * lb));
-      if (dot < 0.85) continue;
-      // gap direction should align with wall direction
-      const gdot = Math.abs((dx * ax + dy * ay) / (dist * la));
-      if (gdot < 0.85) continue;
-      used.add(key);
-      const ox = dx / dist, oy = dy / dist;
-      doors.push({
-        name: doors.length === 0 ? '入户门' : '门',
-        entry: doors.length === 0,
-        rect: [
-          Math.min(pts[i].x, pts[j].x) - 40,
-          Math.min(pts[i].y, pts[j].y) - 40,
-          Math.max(pts[i].x, pts[j].x) + 40,
-          Math.max(pts[i].y, pts[j].y) + 40,
-        ],
-        h: [pts[i].x, pts[i].y],
-        len: dist,
-        o: [ox, oy],
-        c: [-oy, ox],
-        _heuristic: true,
-      });
-    }
-  }
-  return doors.slice(0, 8);
+// Both browser and service infer candidate openings only. The owner identifies the entry.
+function guessDoorGaps(walls, existing=[]) {
+  return loadWorkbench().doorGaps(walls,existing);
 }
 
 function enabled() {
@@ -119,9 +71,21 @@ function applySemanticPost(result) {
   let openings = result.openings || { doors: [], wins: [] };
   const notes = [];
 
+  const hasDoors = openings.doors && openings.doors.length;
+  if (!hasDoors) {
+    const guessed = guessDoorGaps(result.walls,openings.wins||[]);
+    if (guessed.length) {
+      openings = {
+        doors: guessed,
+        wins: openings.wins || [],
+      };
+      notes.push('doors-heuristic:' + guessed.length);
+    }
+  }
+
   try {
     const ww = loadWorkbench();
-    const found = ww.findRoomsFromWalls(result.walls) || [];
+    const found = ww.findRoomsFromWalls(result.walls,{openings:[...(openings.doors||[]),...(openings.wins||[])]}) || [];
     if (found.length && (!rooms.length || rooms.length < found.length)) {
       rooms = found.map((r, i) => ({
         id: r.id || ('r' + i),
@@ -140,17 +104,6 @@ function applySemanticPost(result) {
 
   rooms = nameRooms(rooms);
 
-  const hasDoors = openings.doors && openings.doors.length;
-  if (!hasDoors) {
-    const guessed = guessDoorGaps(result.walls);
-    if (guessed.length) {
-      openings = {
-        doors: guessed,
-        wins: openings.wins || [],
-      };
-      notes.push('doors-heuristic:' + guessed.length);
-    }
-  }
 
   return {
     walls: result.walls,

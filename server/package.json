@@ -2,12 +2,12 @@
   "name": "floorplan-pipeline-server",
   "version": "0.1.0",
   "private": true,
-  "description": "P1 MVP: async floorplan vectorize job API (stub/heuristic engine, replaceable)",
+  "description": "间序 · 本机设计工作台、识墙任务、结构分享和可选的本地语言模型",
   "main": "src/index.js",
   "scripts": {
     "start": "node src/index.js",
     "dev": "node --watch src/index.js",
-    "test": "node scripts/test-normalize.js",
+    "test": "node scripts/test-normalize.js && node --test ../tests/studio.test.cjs",
     "test:normalize": "node scripts/test-normalize.js",
     "mock:external": "node scripts/mock-external.js"
   },

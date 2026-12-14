@@ -1,162 +1,82 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
 <head>
-<meta charset="utf-8"/>
-<meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>分享方案 · 只读</title>
-<style>
-  :root { --bg:#0f1419; --card:#1a2332; --line:#2a3544; --txt:#e8eef6; --muted:#8b9bb0; --acc:#3b82f6; --ok:#22c55e; }
-  * { box-sizing: border-box; }
-  body { margin:0; font-family: system-ui, -apple-system, "Segoe UI", sans-serif; background:var(--bg); color:var(--txt); min-height:100vh; }
-  header { display:flex; align-items:center; gap:12px; padding:14px 20px; border-bottom:1px solid var(--line); background:var(--card); flex-wrap:wrap; }
-  header h1 { font-size:16px; margin:0; font-weight:600; }
-  header .badge { font-size:11px; padding:3px 8px; border-radius:999px; background:#334155; color:#cbd5e1; }
-  header .spacer { flex:1; }
-  button, .btn { appearance:none; border:1px solid var(--line); background:#243044; color:var(--txt); padding:8px 14px; border-radius:8px; cursor:pointer; font-size:13px; text-decoration:none; display:inline-flex; align-items:center; gap:6px; }
-  button.primary, .btn.primary { background:var(--acc); border-color:var(--acc); color:#fff; }
-  button:disabled { opacity:.5; cursor:not-allowed; }
-  main { max-width:1100px; margin:0 auto; padding:20px; }
-  .status { color:var(--muted); font-size:13px; margin-bottom:12px; }
-  .status.err { color:#f87171; }
-  .canvas-wrap { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:16px; overflow:auto; }
-  canvas { display:block; margin:0 auto; background:#fff; border-radius:4px; max-width:100%; }
-  .meta { margin-top:16px; display:grid; grid-template-columns:repeat(auto-fill,minmax(180px,1fr)); gap:10px; }
-  .meta .cell { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 12px; }
-  .meta .k { font-size:11px; color:var(--muted); }
-  .meta .v { font-size:14px; margin-top:4px; }
-  .hint { margin-top:18px; font-size:12px; color:var(--muted); line-height:1.5; }
-</style>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>间序 · 户型结构预览</title>
+  <link rel="stylesheet" href="./vendor/lucide/icons.css">
+  <link rel="stylesheet" href="./styles.css">
+  <style>
+    body{display:flex;flex-direction:column;overflow:auto;min-height:100dvh}
+    .topbar{flex:none;min-height:66px;padding:12px 24px;flex-wrap:wrap}
+    #title{font-size:16px;letter-spacing:0;max-width:40vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    main{background:#f7f8f6 radial-gradient(circle,#dfe4de .75px,transparent .95px) center/20px 20px;min-height:310px;display:grid;place-items:center;flex:1}
+    #drawing{display:block;max-width:95vw;width:1100px;height:calc(100dvh - 185px);min-height:310px}
+    footer{padding:17px 24px;border-top:1px solid var(--line);text-align:center}
+    #status{font-weight:550;margin-bottom:5px;overflow-wrap:anywhere}
+    @media(max-width:610px){.topbar{gap:8px;padding:10px 13px}.topbar .logo{font-size:18px}#title{max-width:37vw}.topbar .btn{flex:1}#drawing{height:calc(100dvh - 245px)}footer{padding:14px}}
+  </style>
 </head>
 <body>
-<header>
-  <h1 id="title">分享方案</h1>
-  <span class="badge">只读</span>
-  <div class="spacer"></div>
-  <button type="button" id="btnCopy">复制分享链接</button>
-  <a class="btn primary" id="btnClone" href="#">复制到本地编辑</a>
+<header class="topbar">
+  <a class="logo" href="./index.html"><span class="mark" data-icon="box"></span>间序</a>
+  <span class="divider"></span>
+  <h1 id="title">户型结构</h1><span class="sample-tag">只读</span><div class="flex"></div>
+  <button class="btn outline" id="btnCopy" disabled><i data-icon="copy"></i>复制分享链接</button>
+  <a class="btn primary" id="btnClone" hidden><i data-icon="pencil-line"></i>复制到本地编辑</a>
 </header>
-<main>
-  <div class="status" id="status">加载中…</div>
-  <div class="canvas-wrap"><canvas id="cv" width="900" height="600"></canvas></div>
-  <div class="meta" id="meta"></div>
-  <p class="hint">此页为云端分享只读预览。点击「复制到本地编辑」会把方案写入本机浏览器并打开设计器（可改墙/家具）。写入云端需要 API；公开分享链接的 GET 不需要密钥。</p>
-</main>
+<main><svg id="drawing" role="img" aria-label="共享户型平面预览"></svg></main>
+<footer><p id="status" role="status">正在读取户型…</p><p class="subtle">链接仅提供户型结构。创建本机副本后可独立编辑，原有项目仍保留在本机历史中。</p></footer>
 <script src="./wall-workbench.js"></script>
+<script src="./ai-draft-client.js"></script>
 <script src="./cloud-client.js"></script>
 <script>
-(function () {
-  const statusEl = document.getElementById('status');
-  const titleEl = document.getElementById('title');
-  const metaEl = document.getElementById('meta');
-  const cv = document.getElementById('cv');
-  const ctx = cv.getContext('2d');
-
-  function idFromUrl() {
-    const fromCloud = FloorplanCloud.parseShareId();
-    if (fromCloud) return fromCloud;
-    const m = (location.pathname || '').match(/share\/([A-Za-z0-9_-]+)/);
-    return m ? m[1] : null;
+(async()=>{
+  'use strict';
+  const W=WallWorkbench, find=id=>document.getElementById(id);
+  const id=FloorplanCloud.parseShareId(),status=find('status');
+  const drawing=find('drawing');
+  function shape(tag,attrs,text){
+    const el=document.createElementNS('http://www.w3.org/2000/svg',tag);
+    Object.entries(attrs).forEach(([k,v])=>el.setAttribute(k,v));
+    if(text)el.textContent=text;
+    drawing.append(el);
   }
-
-  function drawGeometry(geom) {
-    if (!geom || !WallWorkbench) return;
-    const g = WallWorkbench.unpackGeometry(geom);
-    const walls = g.walls || [];
-    const rooms = g.rooms || [];
-    if (!walls.length) {
-      statusEl.textContent = '方案无墙数据';
-      return;
+  const pts=poly=>poly.map(p=>p.join(',')).join(' ');
+  try{
+    if(!id||!/^[A-Za-z0-9_-]{8,32}$/.test(id))throw new Error('链接缺少有效的分享编号');
+    const doc=await FloorplanCloud.loadProject(id);
+    const geometry=W.unpackGeometry(doc.geometry);
+    if(!geometry?.walls?.length)throw new Error('分享内容没有可显示的墙段');
+    const {walls,rooms,openings}=geometry,box=W.bboxOfWalls(walls);
+    const doors=openings?.doors||[],wins=openings?.wins||[],slides=openings?.slides||[];
+    const cuts=[...doors,...wins,...slides];
+    drawing.setAttribute('viewBox',[box.x,box.y,box.w,box.h].join(' '));
+    const font=Math.min(box.h,box.w)/45;
+    for(const r of rooms)shape('polygon',{points:pts(r.poly),fill:'#eee9dc',stroke:'#d7d8ca','stroke-width':9});
+    for(const w of W.joinedWalls(walls))for(const segment of W.splitAtOpenings(w,cuts)){
+      shape('polygon',{points:pts(W.wallPolygon(segment)),fill:w[4]==='b'?'#303a34':'#525e57'});
     }
-    const bb = WallWorkbench.bboxOfWalls(walls);
-    const pad = 400;
-    const w = bb.w + pad * 2, h = bb.h + pad * 2;
-    const maxW = 900, maxH = 640;
-    const scale = Math.min(maxW / w, maxH / h, 0.12);
-    cv.width = Math.round(w * scale);
-    cv.height = Math.round(h * scale);
-    ctx.fillStyle = '#f8fafc';
-    ctx.fillRect(0, 0, cv.width, cv.height);
-    const tx = (x) => (x - bb.x + pad) * scale;
-    const ty = (y) => (y - bb.y + pad) * scale;
-
-    rooms.forEach(r => {
-      if (!r.poly || r.poly.length < 3) return;
-      ctx.beginPath();
-      r.poly.forEach((p, i) => i ? ctx.lineTo(tx(p[0]), ty(p[1])) : ctx.moveTo(tx(p[0]), ty(p[1])));
-      ctx.closePath();
-      ctx.fillStyle = 'rgba(59,130,246,0.08)';
-      ctx.fill();
-      if (r.name) {
-        const c = WallWorkbench.centroid(r.poly);
-        ctx.fillStyle = '#334155';
-        ctx.font = '12px system-ui';
-        ctx.textAlign = 'center';
-        ctx.fillText(r.name, tx(c[0]), ty(c[1]));
-      }
-    });
-
-    walls.forEach(wall => {
-      const poly = WallWorkbench.wallPolygon(wall);
-      ctx.beginPath();
-      poly.forEach((p, i) => i ? ctx.lineTo(tx(p[0]), ty(p[1])) : ctx.moveTo(tx(p[0]), ty(p[1])));
-      ctx.closePath();
-      ctx.fillStyle = '#1e293b';
-      ctx.fill();
-    });
-  }
-
-  async function main() {
-    const id = idFromUrl();
-    if (!id) {
-      statusEl.className = 'status err';
-      statusEl.textContent = '缺少分享 id（用法：share.html?id=… 或 editor.html#/share/…）';
-      return;
+    for(const [x,y,u,v] of [...wins,...slides.map(sl=>sl.rect)])shape('rect',{x,y,width:u-x,height:v-y,fill:'#edf6fb',stroke:'#527692','stroke-width':10});
+    for(const door of doors){
+      const {h:[x,y],len,o,c}=door;
+      const sweep=o[0]*c[1]-o[1]*c[0]>0?1:0;
+      shape('path',{d:`M${x} ${y}l${len*o[0]} ${len*o[1]}A${len} ${len} 0 0 ${sweep} ${x+len*c[0]} ${y+len*c[1]}`,stroke:door.entry?'#12654f':'#63706b','stroke-width':14,fill:'none'});
     }
-    try {
-      const doc = await FloorplanCloud.loadProject(id);
-      titleEl.textContent = doc.title || '分享方案';
-      statusEl.textContent = '已加载 · id=' + id + ' · 更新于 ' + (doc.updatedAt || '—');
-      drawGeometry(doc.geometry);
-      const cells = [
-        ['墙段', (doc.geometry && doc.geometry.walls && doc.geometry.walls.length) || '—'],
-        ['房间', (doc.geometry && doc.geometry.rooms && doc.geometry.rooms.length) || '—'],
-        ['创建', doc.createdAt || '—'],
-        ['API', FloorplanCloud.apiBase()],
-      ];
-      metaEl.innerHTML = cells.map(([k, v]) =>
-        '<div class="cell"><div class="k">' + k + '</div><div class="v">' + String(v) + '</div></div>'
-      ).join('');
-
-      document.getElementById('btnCopy').onclick = async () => {
-        const url = location.href.split('#')[0].replace(/share\.html.*/, 'share.html?id=' + id);
-        const ok = await FloorplanCloud.copyText(doc.shareUrl || url);
-        statusEl.textContent = ok ? '已复制分享链接' : ('请手动复制：' + (doc.shareUrl || url));
-      };
-
-      document.getElementById('btnClone').onclick = (e) => {
-        e.preventDefault();
-        try {
-          const STORE = 'huxing-design-v1';
-          const prev = JSON.parse(localStorage.getItem(STORE) || '{}');
-          const next = Object.assign({}, prev, {
-            geometry: doc.geometry,
-            title: (doc.title || '分享方案') + '（副本）',
-            shareCloneOf: id,
-          });
-          localStorage.setItem(STORE, JSON.stringify(next));
-          localStorage.setItem('fp-share-clone', JSON.stringify({ id, at: Date.now() }));
-        } catch (err) {
-          alert('写入本地失败：' + (err.message || err));
-          return;
-        }
-        location.href = './editor.html?fromShare=' + encodeURIComponent(id);
-      };
-    } catch (e) {
-      statusEl.className = 'status err';
-      statusEl.textContent = '加载失败：' + (e.message || e) + '（确认 API 已启动，且 FP_API 指向 ' + FloorplanCloud.apiBase() + '）';
+    for(const r of rooms.filter(r=>r.counted!==false)){
+      const [x,y]=r.at||W.centroid(r.poly);
+      shape('text',{x,y,fill:'#253d31','font-size':font,'text-anchor':'middle'},r.name);
     }
-  }
-  main();
+    find('title').textContent=doc.title||'户型结构';
+    const measured=geometry.source==='template'||geometry.calib;
+    const counted=rooms.filter(r=>r.counted!==false);
+    status.textContent=walls.length+' 段墙　·　'+counted.length+' 个空间　·　'+(measured?'图上净面积 '+counted.reduce((a,r)=>a+W.polyAreaM2(r.poly),0).toFixed(2)+' ㎡':'尺寸待核对');
+    const target=new URL('./index.html',location.href);target.searchParams.set('copy',id);
+    if(FloorplanCloud.apiBase()!==FloorplanAiDraft.DEFAULT_API)target.searchParams.set('api',FloorplanCloud.apiBase());
+    find('btnClone').href=target.href;find('btnClone').hidden=false;
+    find('btnCopy').disabled=false;
+    find('btnCopy').onclick=async function(){this.textContent=await FloorplanCloud.copyText(location.href)?'链接已复制':'请复制地址栏链接';};
+  }catch(e){status.classList.add('warning');status.textContent='无法打开这份户型。'+e.message+'，请核对分享地址和服务状态。';}
 })();
 </script>
 </body>

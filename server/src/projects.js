@@ -29,7 +29,7 @@ function fileFor(id) {
 }
 
 function publicBase() {
-  return (process.env.PUBLIC_BASE || 'http://127.0.0.1:8765').replace(/\/$/, '');
+  return (process.env.PUBLIC_BASE || 'http://127.0.0.1:'+(process.env.PORT||8787)).replace(/\/$/, '');
 }
 
 function shareUrlFor(id) {
