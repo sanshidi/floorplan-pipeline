@@ -263,7 +263,7 @@ test('语言模型只接收允许的字段，返回未识别意图、房间或�
   assert.equal(q.intent,'outlet');assert.equal(q.room.id,'kitchen');assert.equal(q.theme,null);
 });
 
-test('带门洞的读图练习按墙线缺口闭合，门宽读数和净面积不偏一个像素',()=>{
+function practiceHome(){
   const w=1200,h=1000, data=new Uint8ClampedArray(w*h*4).fill(255);
   const wall=(x,y,u,v)=>{
     const left=120+x-(x===u?9:0),right=120+u+(x===u?9:0);
@@ -296,6 +296,11 @@ test('带门洞的读图练习按墙线缺口闭合，门宽读数和净面积�
   const s=D.init({...defaultState(),furniture:[],rooms,
     geometry:W.packGeometry(walls,spaces,{source:'custom',openings:{doors}})});
   s.design.knownScale=true;
+  return s;
+}
+
+test('带门洞的读图练习按墙线缺口闭合，门宽读数和净面积不偏一个像素',()=>{
+  const s=practiceHome(),spaces=s.geometry.rooms;
   const {options}=propose(s,'帮我设计一套全屋布置方案，预算12万');
   assert.equal(options.length,2);
   for(const {state} of options){
@@ -988,4 +993,411 @@ test('交底书随选项注明 CAD 附件，已标定的待核墙体和推测开
   s.geometry.openings.doors[0]._heuristic=true;
   assert.equal(Cad.needsReview(s),true);
   assert.ok(cadEntities(Cad.file(s)).some(e=>e.type==='ARC'&&e.layer==='A-REVIEW'));
+});
+
+test('明确换图才打开入口，原图设计、否定、CAD 和已有真实户型的指令留在当前项目',()=>{
+  for(const t of ['我有一张户型图','我想用我的户型图','换成我家的户型图','我想上传一张户型图','用自己的图试试','怎么导入户型图？']){
+    assert.deepEqual(simple(Intent.drawingRequest(t,true)),{wish:'',reset:false},t);
+  }
+  assert.deepEqual(simple(Intent.drawingRequest('我有一张户型图，预算12万，帮我设计全屋',true)),{wish:'预算12万，帮我设计全屋',reset:false});
+  assert.deepEqual(simple(Intent.drawingRequest('换成我家的户型图，重新开始，先设计电路',true)),{wish:'先设计电路',reset:true});
+  assert.ok(Intent.drawingRequest('导入另一张平面图',false));
+  assert.equal(Intent.drawingRequest('按我的户型图，帮我设计全屋',false),null);
+  for(const t of ['从一张图到落地，方案设计、硬装方案、软装方案','不要上传户型图','还不想换户型图','不要换图','导入 CAD 户型图','切换图层','在图上加个插座','看看厨房']){
+    assert.equal(Intent.drawingRequest(t,true),null,t);
+  }
+});
+
+test('只把示例的生活要求带到换图草稿，保留选中的分支，替换独立总预算并隔离价格和现场记录',()=>{
+  const base=sample();base.isSample=true;
+  const request='一家三口，预算15万，喜欢原木，客厅要双人办公';
+  const pair=propose(base,request),b=pair.options[1].state;
+  b.design.prices['item-'+b.furniture[0].id]=8778;
+  b.design.tasks.electric={note:'现场专用记录'};
+  b.design.extras=[{id:'extra1',group:'other',name:'运费',price:2100,qty:1}];
+  const before=JSON.stringify(b);
+  assert.equal(Brief.forDrawing(b,pair),request);
+  const draft=Brief.forDrawing(b,{parent:pair,request:'向左移20厘米'},'预算改成12万');
+  assert.equal(draft,'一家三口，喜欢原木，客厅要双人办公，预算改成12万');
+  assert.equal(Intent.parse(base,draft).target,120000);
+  assert.doesNotMatch(draft,/现场专用记录|8778|2100|移20厘米|电视柜|P09/);
+  assert.equal(JSON.stringify(b),before);
+  assert.equal(Brief.forDrawing(b,pair,'先只做电路',true),'先只做电路');
+  const real=simple(b);delete real.isSample;
+  assert.equal(Brief.forDrawing(real,pair,'我的新家'),'我的新家');
+  assert.equal(Brief.forDrawing(real,null),'');
+});
+
+test('换图时不把原图上的物件动作套用到另一套图，保留独立的品类限价',()=>{
+  const base=sample();base.isSample=true;
+  const selected=selection('furn',base.furniture[0].id);
+  for(const request of ['向左移10厘米','锁定这个','撤销','查看费用明细']){
+    assert.equal(Brief.forDrawing(base,{request,selection:selected}),'',request);
+  }
+  base.design.brief='全屋布置，预算15万，电视柜预算3000元';
+  base.design.target=150000;
+  const wish=Brief.forDrawing(base,null,'预算20万');
+  assert.equal(wish,'全屋布置，电视柜预算3000元，预算20万');
+});
+
+const transferredBrief='一家三口，喜欢原木，客厅要双人办公，预算改成12万';
+
+test('带人数换到五室练习图，先核对床位和共餐，给出保留书房和兼卧室的取舍',()=>{
+  const s=practiceHome(),before=JSON.stringify(s);
+  const pair={...propose(s,transferredBrief),base:s};
+  const [a,b]=pair.options;
+  assert.equal(a.title,'保留独立书房');
+  assert.equal(b.title,'书房兼卧室');
+  assert.equal(a.price,76344.61);
+  assert.equal(b.price,78463.61);
+  assert.deepEqual(simple(a.prompts),['书房试放一张单人床']);
+  assert.equal(a.state.design.points.length,18);
+  assert.equal(b.state.design.points.length,19);
+  for(const [i,o] of pair.options.entries()){
+    const plan=o.state,home=D.living(plan);
+    assert.equal(home.count,3);
+    assert.equal(home.places,i?3:2);
+    assert.equal(home.seats,4);
+    assert.equal(plan.design.target,120000);
+    assert.equal(plan.rooms[s.geometry.rooms[4].id].name,'书房');
+    assert.equal(plan.furniture.filter(f=>f.type==='desk').length,2);
+    assert.equal(plan.furniture.filter(f=>f.type==='bookshelf').length,1);
+    assert.equal(D.spaceConflicts(plan).length,0);
+    assert.ok(Circulation.audit(plan).every(r=>r.pass));
+    assert.equal(D.issues(plan).filter(r=>r.label.startsWith('床位初筛')).length,i?0:1);
+    const rows=Delivery.reports(plan,D.budget(plan))['待确认事项'];
+    assert.equal(rows.some(row=>row[1].includes('还差 1 个')),!i);
+    // 餐位、书架或床都不能占用原工位后拉空间。
+    for(const f of plan.furniture.filter(f=>f.type==='officechair')){
+      const rect=D.rect(f),end=[1,2,3,0][f.rot/90];
+      rect[end]+=end<2?-420:420;
+      assert.ok(D.fits(D.roomAt(plan,f.cx,f.cy),rect));
+      assert.ok(!plan.furniture.some(v=>v!==f&&!D.canCover(v)&&D.overlap(rect,D.rect(v))));
+    }
+  }
+  const newBed=D.living(b.state).beds.find(f=>f.w===1200);
+  assert.equal(D.roomName(b.state,D.roomAt(b.state,newBed.cx,newBed.cy)),'书房');
+  assert.ok(b.state.design.points.some(pt=>pt.itemId===newBed.id&&pt.kind==='outlet'));
+  assert.match(Compare.advice(pair),/B 的床位数量够用.*A 还差 1 个.*书房需要兼作卧室/);
+  assert.doesNotMatch(Compare.advice(pair),/倾向 A/);
+  const diff=Compare.costReason(pair);
+  assert.match(diff,/B 比 A 多 ¥2,119/);
+  for(const label of ['单人床','客厅 · 书桌','书房 · 书桌','普通插座'])assert.ok(diff.includes(label));
+  assert.doesNotMatch(diff,/沙发|双人床/);
+  assert.equal(JSON.stringify(s),before);
+  const extra=first(a.state,a.prompts[0],a.focus);
+  assert.equal(extra.furniture.at(-1).w,1200);
+  assert.equal(D.living(extra).missing,0);
+  assert.equal(D.issues(extra).some(r=>r.label.includes('还差 1 个')),false);
+  assert.equal(D.budget(extra).total,79049.61);
+  assert.equal(D.spaceConflicts(extra).length,0);
+  assert.equal(D.living(a.state).missing,1);
+});
+
+test('明确独立书房、不加床或不放餐桌时不再试放，单做电路保持空图',()=>{
+  const s=practiceHome();
+  for(const constraint of ['保留独立书房','书房不放床','不要在书房加一张单人床']){
+    const result=propose(s,transferredBrief+'，'+constraint+'，不要餐桌');
+    assert.equal(result.options.length,2,constraint);
+    for(const o of result.options){
+      assert.equal(D.living(o.state).missing,1);
+      assert.equal(D.living(o.state).seats,0);
+      assert.ok(!o.prompts?.some(p=>p.includes('单人床')));
+      assert.ok(!o.state.furniture.some(f=>f.type==='table'));
+    }
+    assert.match(Compare.advice({...result,base:s}),/两版都缺床位/);
+    assert.match(Compare.costReason({...result,base:s}),/B 比 A 少 ¥586/);
+    assert.doesNotMatch(Compare.costReason({...result,base:s}),/沙发|床/);
+  }
+  const p=first(s,'一家三口，保留家具，只做全屋电路');
+  assert.equal(p.furniture.length,0);
+  assert.ok(p.design.points.length>0);
+  const existing=first(s,'帮我设计一套全屋布置方案，预算12万');
+  const update=propose(existing,'一家三口，全屋原木，预算15万');
+  const next=update.options[0].state;
+  assert.equal(update.options[0].title,'更新居住需求');
+  assert.equal(next.design.target,150000);
+  assert.equal(existing.design.target,120000);
+  assert.deepEqual(next.furniture,existing.furniture);
+  assert.deepEqual(next.design.points,existing.design.points);
+  assert.equal(D.living(next).missing,1);
+});
+
+test('床位和餐位的提问只读，明确补家具才试放，人数与电器端口分开识别',()=>{
+  const s=practiceHome(),before=JSON.stringify(s);
+  for(const text of ['三口之家','3人家庭','两大一小','常住 3 人','2大1小','一家四口，改成三人居住']){
+    assert.equal(D.household(Intent.parse(s,text).people).count,3,text);
+  }
+  for(const text of ['三人沙发','2口插座','父母同住','厨房两把椅子'])assert.equal(D.household(text).count,0);
+  for(const text of ['床位够吗','餐位够吗','一家三口住得下吗？','有几个床位']){
+    const result=propose(s,text);
+    assert.ok(result.readOnly,text);
+    assert.match(result.ask,/0 个床位/);
+    assert.equal(result.options,undefined);
+  }
+  assert.equal(JSON.stringify(s),before);
+  for(const [text,w] of [['书房试放一张单人床',1200],['主卧加双人床',1800]]){
+    const plan=first(s,text);
+    assert.equal(plan.furniture[0].w,w);
+    assert.equal(plan.furniture.length,1);
+  }
+  const three=first(s,'客厅加餐桌和三把餐椅');
+  assert.equal(three.furniture.length,4);
+  assert.equal(D.living(three).seats,3);
+  assert.equal(three.design.style,'');
+  assert.equal(first(s,'客厅试排用餐区').furniture.length,5);
+  assert.equal(Intent.parse(s,'预算15万，电视柜预算3000元').target,150000);
+  assert.equal(Intent.parse(s,'全屋预算15万，电视柜预算3000元，预算改成十二万').target,120000);
+});
+
+test('需求核对按本版重算工位、床位、用电和报价，不把口语追问变成家具操作',()=>{
+  const s=sample();
+  for(const text of ['核对我的需求','我的要求都满足了吗？','帮我检查一下之前的设计要求','哪些要求还没落实']){
+    assert.ok(Intent.reviewRequest(text),text);
+  }
+  for(const text of ['不要核对需求','检查遗漏和冲突','规划电路需求','我的需求是换地板'])assert.ok(!Intent.reviewRequest(text),text);
+  const {options}=propose(s,'一家三口，预算15万，喜欢原木，客厅要双人办公');
+  const a=options[0].state,b=options[1].state;
+  const review=s=>Object.fromEntries(Brief.review(s).rows.map(r=>[r.id,r]));
+  const before=JSON.stringify(b);
+  assert.match(review(a).office.value,/2200 × 640 mm/);
+  const rows=review(b);
+  assert.match(rows.office.value,/1800 × 520 mm/);
+  assert.equal(rows.sleep.targets.length,3);
+  assert.equal(rows.office.targets[0].id,options[1].focus.id);
+  assert.equal(rows.workPower.targets[0].layer,'electric');
+  assert.equal(rows.workPower.attention,false);
+  assert.match(rows.workPower.note,/P11、P12、N04/);
+  assert.match(rows.budget.value,/141,405\.75/);
+  assert.equal(rows.electric.attention,true);
+  assert.equal(JSON.stringify(b),before);
+  const branch=first(b,'加一个网口',options[1].focus);
+  assert.match(review(branch).workPower.value,/2 个网口/);
+  assert.match(review(branch).budget.value,/141,515\.75/);
+  const desk=branch.furniture.find(f=>f.id===options[1].focus.id);
+  desk.cx-=600;
+  desk.w=1100;
+  const changed=review(branch);
+  assert.equal(changed.office.attention,true);
+  assert.equal(changed.workPower.attention,true);
+  assert.match(changed.workPower.value,/0 个插座 · 0 个网口/);
+  assert.match(changed.workPower.note,/重新定位/);
+  assert.match(review(b).workPower.value,/1 个网口/);
+  assert.equal(JSON.stringify(b),before);
+});
+
+test('交底书记录本版图纸核对结果，改动家具后用实时床位及金额，保留旧的采纳事实',()=>{
+  const delivery=studio({esc:String,fmt:String}).Delivery;
+  const [a,b]=propose(practiceHome(),transferredBrief).options;
+  const report=s=>{const amount=D.budget(s);return delivery.report(s,amount,delivery.reports(s,amount),[],true);};
+  const proof=s=>report(s).split('<h2>需求核对</h2>')[1].split('<h2>待确认事项</h2>')[0];
+  assert.match(proof(a.state),/还差 1 个/);
+  const s=b.state;
+  D.recordDecision(s,b);
+  assert.match(proof(s),/约 3 个床位/);
+  assert.match(proof(s),/78,463\.61/);
+  assert.match(proof(s),/P03、P04、N01/);
+  s.furniture=s.furniture.filter(f=>f.type!=='bed'||f.w!==1200);
+  const changed=proof(s);
+  assert.match(changed,/还差 1 个/);
+  assert.match(changed,/75,863\.61/);
+  assert.doesNotMatch(changed,/78,463\.61/);
+  assert.match(report(s),/此后有修改/);
+  assert.equal(s.design.decisions.at(-1).amount,78463.61);
+  assert.ok(!Brief.review(sample()).rows.some(r=>r.id==='sleep'));
+});
+
+test('只改总价时保持家庭要求和工位核对，局部报价与操作历史不作为总预算或交底需求',()=>{
+  const s=sample();s.isSample=true;
+  const t='一家三口，预算15万，喜欢原木，客厅要双人办公';
+  const pair=propose(s,t);
+  const base=pair.options[1],next=first(base.state,'预算改成12万',base.focus);
+  assert.equal(next.design.target,120000);
+  assert.equal(next.design.brief,transferredBrief);
+  assert.ok(Brief.review(next).rows.some(r=>r.id==='workPower'));
+  assert.equal(Brief.forDrawing(next,{parent:pair,request:'预算改成12万'}),transferredBrief);
+  const limited=propose(next,'电视柜预算3000元');
+  assert.equal(limited.readOnly,true);
+  assert.match(limited.ask,/单项限价/);
+  assert.equal(next.design.target,120000);
+  const added=first(next,'再加个网口',base.focus);
+  assert.equal(added.design.brief,transferredBrief);
+  assert.doesNotMatch(Brief.forDrawing(added,null),/再加个网口/);
+  const small=first(sample(),'客厅双人办公');
+  const desk=small.furniture.find(f=>f.type==='desk'&&f.w===2200);
+  const edit=first(small,'再加个网口',selection('furn',desk.id));
+  assert.equal(edit.design.brief,'客厅双人办公');
+  assert.ok(Brief.review(edit).rows.some(r=>r.id==='office'));
+});
+
+test('单项限价查询按当前物件、房间和类别复算，不新增家具、设备或点位',()=>{
+  const s=propose(sample(),'一家三口，预算15万，喜欢原木，客厅要双人办公').options[1].state;
+  const before=JSON.stringify(s);
+  for(const [text,pattern] of [
+    ['客厅书桌预算1千元',/单件 ¥1,335。超出 ¥335/],
+    ['洗碗机预算3000元',/暂无对应费用/],
+    ['沙发不超过五千',/单件 ¥4,500。已列金额在限价内/],
+    ['书桌预算控制在3000元',/限价 ¥3,000/],
+    ['全屋预算不超过十五万元，电器预算三万元',/电器限价 ¥30,000，已列合计 ¥7,300/],
+    ['餐桌预算3000元',/单件 ¥1,850/]
+  ]){
+    const result=propose(s,text);
+    assert.ok(result.readOnly,text);
+    assert.match(result.ask,pattern);
+  }
+  const kitchen=Intent.findRoom(s,'厨房');
+  const cap=Intent.parse(s,'厨房预算2万').limits;
+  assert.match(Brief.limitRows(s,cap)[0].value,new RegExp(D.roomBudget(s,kitchen.id).total.toLocaleString('zh-CN')));
+  assert.match(propose(s,'阳台预算8000元').ask,/需确认具体空间/);
+  assert.equal(JSON.stringify(s),before);
+  for(const text of ['书桌长度不超过2米','厨房最多2个插座','洗碗机1800W','书桌宽控制在1.8m'])
+    assert.equal(Intent.parse(s,text).target,0,text);
+  assert.equal(Intent.parse(s,'家里三人居住客厅双人办公预算15万').target,150000);
+  const desk=s.furniture.find(f=>f.type==='desk'&&D.roomAt(s,f.cx,f.cy)?.id==='living');
+  s.design.prices['item-'+desk.id]=995.50;
+  assert.match(propose(s,'客厅书桌不超1000元').ask,/单件 ¥995\.50。已列金额在限价内/);
+});
+
+test('全屋试排可同时核对书桌限价。明确添置设备才生成设备提案',()=>{
+  const s=sample();
+  const text='一家三口，预算15万，喜欢原木，客厅要双人办公，客厅书桌预算1400元';
+  const [a,b]=propose(s,text).options;
+  for(const o of [a,b]){
+    assert.equal(o.state.design.target,150000);
+    assert.equal(o.state.furniture.length,49);
+    assert.equal(o.state.design.points.length,40);
+    const row=Brief.review(o.state).rows.find(r=>r.id==='limit0');
+    assert.equal(row.attention,o===a);
+    assert.equal(row.value,o===a?'单件 ¥1,632':'单件 ¥1,335');
+  }
+  const app=propose(b.state,'厨房加洗碗机预算3000元').options[0];
+  assert.equal(app.state.design.target,150000);
+  assert.equal(app.state.furniture.filter(f=>f.type==='dishwasher').length,1);
+  assert.match(app.notes[0],/超出 ¥600/);
+  assert.equal(D.budget(b.state).total,141405.75);
+});
+
+test('更新成员、风格和预算时独立处理更正，换图时不带已被替代的偏好',()=>{
+  const base=sample();base.isSample=true;
+  const pair=propose(base,'一家三口，预算15万，喜欢原木，客厅要双人办公');
+  const s=pair.options[1].state;
+  const four=first(s,'家里常住四人');
+  assert.deepEqual(four.furniture,s.furniture);
+  assert.deepEqual(four.design.points,s.design.points);
+  assert.doesNotMatch(four.design.brief,/三口/);
+  const style=first(four,'换成胡桃木风格');
+  const next=first(style,'修改预算为12万');
+  assert.equal(next.design.style,'walnut');
+  assert.equal(next.design.target,120000);
+  assert.doesNotMatch(next.design.brief,/三口|原木|15万/);
+  const draft=Brief.forDrawing(next,{parent:pair},'换成奶油风，改成两大一小，预算控制到18万');
+  assert.doesNotMatch(draft,/三口|四人|原木|胡桃|15万|12万/);
+  const q=Intent.parse(s,draft);
+  assert.equal(q.target,180000);
+  assert.equal(D.household(q.people).count,3);
+  assert.equal(q.theme,'cream');
+  assert.equal(q.intent,'dualOffice');
+});
+
+test('表单专门字段与需求摘要同步。按已保存要求再试排时沿用适用工位并补缺少的网口',()=>{
+  const request='一家三口，预算15万，喜欢原木，客厅要双人办公';
+  const s=propose(sample(),request).options[1].state;
+  const updated=Brief.editProfile(s,{target:'140000',residents:'一家四口',brief:request});
+  assert.deepEqual(simple(updated),{target:140000,residents:'一家四口',brief:'一家四口，喜欢原木，客厅要双人办公，预算140000元'});
+  const revised=Brief.editProfile(s,{target:150000,residents:'一家三口',brief:'常住 4 人，预算18万，客厅双人办公'});
+  assert.equal(revised.target,180000);
+  assert.equal(revised.residents,'常住4人');
+  const empty=Brief.editProfile(s,{target:'',residents:'',brief:request});
+  assert.deepEqual(simple(empty),{brief:'喜欢原木，客厅要双人办公',residents:'',target:0});
+  Object.assign(s.design,updated);
+  for(const t of [updated.brief,'客厅双人办公','给我一套符合我要求的全屋设计方案','帮我设计一套满足需求的方案']){
+    assert.ok(!Intent.reviewRequest(t));
+    const result=propose(s,t);
+    assert.ok(result.readOnly,t);
+    assert.match(result.ask,/沿用这组双人工位/);
+  }
+  assert.ok(Intent.reviewRequest('之前的要求都满足了吗？'));
+  assert.ok(!Intent.reviewRequest('帮我规划全屋电路，满足双人办公需求'));
+  const desk=Brief.workstation(s,room(s,'living')).desk;
+  s.design.points=s.design.points.filter(p=>!(p.itemId===desk.id&&p.kind==='network'));
+  const restored=first(s,'按之前的需求再出一套方案');
+  assert.deepEqual(restored.furniture,s.furniture);
+  assert.equal(restored.design.points.length,40);
+  assert.equal(restored.design.points.at(-1).itemId,desk.id);
+  assert.equal(restored.design.target,140000);
+  assert.equal(restored.design.residents,'一家四口');
+  assert.equal(restored.design.style,'oak');
+  assert.equal(restored.design.brief,updated.brief);
+  assert.equal(first(s,'客厅双人办公，不做电路，一家五口，预算15万，原木风').design.points.length,39);
+  const blank=sample();
+  blank.design.brief=request;
+  const two=propose(blank,'按我的需求出一套设计方案');
+  assert.deepEqual(simple(two.options.map(o=>o.price)),[141702.75,141405.75]);
+});
+
+test('比选仅保存到本机版本里，刷新、再次预览和改选均不污染原项目与交付副本',()=>{
+  const s=sample();s.projectId='local-pair';
+  const pair={...propose(s,'一家三口，预算15万，喜欢原木，客厅要双人办公'),base:s,index:1};
+  const selected=pair.options[1],active=D.clone(selected.state);
+  D.recordDecision(active,selected);
+  const saved=Projects.archive(active,pair),before=JSON.stringify(saved);
+  assert.equal(saved.chosen,1);
+  assert.ok(!JSON.stringify(active).includes('沿墙长桌 · 缩短电视柜'));
+  const current=Projects.validate(simple(active));
+  current.geometry.updatedAt='2026-12-15T00:00:00Z';
+  current.title='重新命名';
+  const restored=Projects.recall(current,simple(saved));
+  assert.equal(restored.readOnly,false);
+  assert.equal(restored.sameDrawing,true);
+  assert.equal(restored.original,141405.75);
+  assert.equal(restored.options[0].price,141702.75);
+  assert.equal(restored.options[0].state.title,current.title);
+  assert.equal(restored.options[0].state.design.decisions[0].title,selected.title);
+  const next=restored.options[0].state;
+  D.recordDecision(next,restored.options[0]);
+  assert.equal(next.design.decisions.length,2);
+  assert.equal(current.design.decisions.length,1);
+  assert.equal(Projects.recall(next,saved),null);
+  const replay=Projects.archive(next,{...restored,index:0});
+  assert.equal(Projects.recall(next,replay).readOnly,false);
+  assert.equal(JSON.stringify(saved),before);
+  assert.equal(Projects.archive(current,{options:[selected],index:0}),null);
+  assert.equal(Projects.recall({...current,projectId:'imported'},saved),null);
+  assert.equal(Projects.recall(current,null),null);
+});
+
+test('采纳后价格、锁定、现场跟进或需求有变化时只读。户型也变了就禁止旧图叠放',()=>{
+  const s=sample();s.projectId='readonly-pair';
+  const pair={...propose(s,'一家三口，预算15万，喜欢原木，客厅要双人办公'),index:0};
+  const active=D.clone(pair.options[0].state);
+  D.recordDecision(active,pair.options[0]);
+  const saved=Projects.archive(active,pair);
+  for(const change of [
+    s=>s.design.prices['point-'+s.design.points[0].id]=80,
+    s=>s.furniture[2].locked=true,
+    s=>s.design.target=160000,
+    s=>s.design.residents='一家四口',
+    s=>s.design.tasks.survey={note:'等复尺'},
+    s=>s.design.defects.push({text:'有新的整改问题'}),
+    s=>s.furniture[0].cx+=15,
+    s=>s.design.points[0].note='按现场要求确认'
+  ]){
+    const next=D.clone(active);change(next);
+    const before=JSON.stringify(next);
+    const pair=Projects.recall(next,saved);
+    assert.ok(pair.sameDrawing);
+    assert.ok(pair.readOnly);
+    assert.equal(JSON.stringify(next),before);
+  }
+  for(const change of [s=>s.geometry.walls[0][0]+=10,s=>s.geometry.openings.doors.pop(),s=>s.demolished.push('w3')]){
+    const next=D.clone(active);change(next);
+    const restored=Projects.recall(next,saved);
+    assert.ok(!restored.sameDrawing&&restored.readOnly);
+  }
+  const broken=D.clone(saved);broken.options[1].state.projectId='different-project';
+  assert.throws(()=>Projects.recall(active,broken),/记录不完整/);
+  for(const text of ['重看 A/B','再对比一下方案 A 和 B','回看上次的两版方案','看看另一版','再看看没选的那版','可以回看方案 B 吗？'])
+    assert.ok(Intent.archiveRequest(text),text);
+  for(const text of ['比较书桌报价','不要回看上次的方案','按方案 B 加一个网口','帮我做两套设计方案','撤销','查看比选后的电路'])
+    assert.ok(!Intent.archiveRequest(text),text);
 });

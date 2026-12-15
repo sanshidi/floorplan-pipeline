@@ -77,7 +77,12 @@ const Intent = (() => {
       return String(value+digit);
     });
     const budgets=[...t.matchAll(/(?:预算|造价|总价)[^\d，,。；;]{0,6}(\d+\.?\d*)\s*([wW万千]?)/g)];
-    const m=budgets.at(-1)||t.match(/(?:控制在|控制到|压到|不超|最多|上限|降到|花费|花)[^\d，,。；;]{0,5}(\d+\.?\d*)\s*([wW万千]?)/)||t.match(/(\d+\.?\d*)\s*([万wW])/);
+    const general=budgets.filter(b=>{
+      const before=t.slice(0,b.index).split(/[，,。；;]/).at(-1);
+      return /(?:总|全屋|整屋|整体)$/.test(before)||!Object.keys(furnitureTerms).some(word=>before.endsWith(word)||before.endsWith(word+'的'));
+    });
+    if(budgets.length&&!general.length)return null;
+    const m=general.at(-1)||t.match(/(?:控制在|控制到|压到|不超|最多|上限|降到|花费|花)[^\d，,。；;]{0,5}(\d+\.?\d*)\s*([wW万千]?)(?![\d.米厘米毫公分人个口置处层盏张把件台瓦天时]|mm|cm|[m㎡%])/i)||t.match(/(\d+\.?\d*)\s*([万wW])/);
     return m ? Math.min(1e8,+m[1]*(/[wW万]/.test(m[2])?10000:m[2]==='千'?1000:1)) : 0;
   }
   function findRoom(s,t) {
@@ -88,14 +93,58 @@ const Intent = (() => {
     if(/主卫|客卫/.test(t))return rs.find(r=>D.roomName(s,r).includes(t.match(/主卫|客卫/)[0]));
     if(re)return rs.filter(r=>re.test(D.roomName(s,r))).sort((a,b)=>D.roomName(s,a).length-D.roomName(s,b).length)[0];
   }
+  const categories={硬装:'hard',软装:'soft',电路:'electric',家电:'equipment',电器:'equipment'};
+  const costItems=[...Object.keys(furnitureTerms),...Object.keys(categories)].sort((a,b)=>b.length-a.length);
+  // 先隔离单件、分类与房间限价，避免“洗碗机预算 3000”变成添置洗碗机或降低全屋预算。
+  function limitParts(s,text){
+    const limits=[];
+    const command=text.split(/([，,。；;！!？?\n])/).map(clause=>{
+      const t=clause.replace(/\s/g,'');
+      const part=t.match(/^(.+?)(?:的)?((?:预算|限价|价格|单价|总价|造价|不超过?|最多|至多|上限|控制在|控制到|压到)(?:是|为|在|改为|改成|不超过?|控制在|控制到|上限|最多|约|只要|¥|￥)*)([零一二三四五六七八九十百两\d.]+[千万元wW]?)(?:块钱?|元)?(?:以内|左右|内|以下)?$/);
+      if(!part)return clause;
+      const [,subject,,sum]=part;
+      const key=costItems.find(word=>subject.endsWith(word));
+      const prefix=key?subject.slice(0,-key.length):subject;
+      const room=findRoom(s,prefix);
+      const zone=aliases.find(re=>re.test(prefix));
+      const roomOnly=room&&prefix.endsWith(D.roomName(s,room))||zone&&prefix.endsWith(zone.exec(prefix)[0]);
+      if(!key&&!roomOnly)return clause;
+      const ambiguous=room&&zone&&!prefix.includes(D.roomName(s,room))&&
+        s.geometry.rooms.filter(r=>zone.test(D.roomName(s,r))).length>1;
+      const action=/(?:加|放|添|购买|买|安装|需要|想要|换|试排|布置|摆|移走|移除|锁定|不要|规划)/.test(prefix);
+      // 用电功率、家具长度等带单位的数值不作为金额。
+      if(/[wW]$/.test(sum)&&equipmentTerms[key]&&!/预算|造价|价格|单价|限价/.test(t))return clause;
+      const cap=price('预算'+sum);
+      if(!cap)return clause;
+      limits.push({label:(room?D.roomName(s,room):zone?zone.exec(prefix)[0]:'')+(key||''),type:furnitureTerms[key],
+        group:categories[key],roomId:room?.id,unknown:ambiguous||!!zone&&!room,cap});
+      return action?subject:'';
+    }).join('').replace(/^[，,。；;！!？?\n]+|[，,。；;！!？?\n]+$/g,'');
+    return {command:limits.length?command:text,limits};
+  }
+  function priceClause(s){
+    return /^(?:(?:请|帮我|把|将|修改|调整|更新|设置|我的|目标|整体|全屋|整屋|总){0,5}(?:预算|造价|总价)(?:为|是|改为|改成|调整为|调到|控制在|控制到|约|上限|不超过?|降到|最多|¥|￥){0,3}|(?:控制在|控制到|压到|不超过?|最多|上限|降到))[零一二三四五六七八九十百两\d.]+[万千wW]?元?(?:以内|内|左右)?$/.test(s.replace(/\s/g,''));
+  }
+
+  function familyClause(s){
+    const t=s.replace(/\s/g,'');
+    const label=D.household(t).label;
+    return !!label&&/^(?:现在|我们家?|我家|家里|家里有|常住成员|常住人数|人数|改成|改为|改到|变成|调整为|是|有|为|共|一共|就|只有|目前)*(?:了|人)?$/.test(t.replace(label,''));
+  }
   function parse(s,text,selected,model) {
-    const raw=text.trim().replace(/\s+/g,'').replace(/不(?:想|打算|希望|允许|准备)(?:再)?/g,'不');
+    const {command,limits}=limitParts(s,text);
+    const raw=command.trim().replace(/\s+/g,'').replace(/不(?:想|打算|希望|允许|准备)(?:再)?/g,'不');
     const noElectric=/(?:不(?:用|需要|必|要|做|动|改|加|考虑|调整|规划|设计|变动)|别(?:动|改|加|做)|保留|保持)(?:再|去|加|改|做|原有|现有|原来|任何|设计|规划|增加|全屋|的){0,3}(?:电路|用电|水电|电气|插座|点位|灯位|开关|布线|网口)|(?:电路|用电|点位)(?:先)?(?:别动|不变|不动|保留|不要)/.test(raw);
     const noFurniture=/(?:不(?:动|改|换|要动|要改|要换|移动|调整|改变)|保留|保持|别动).{0,4}(?:家具|布置|现状|软装)|(?:家具|布置|软装)(?:保持)?(?:不变|不动|保留)/.test(raw);
     const noFinish=/(?:保留|保持|不(?:要)?(?:动|改|换|更换|调整)|别动).{0,4}(?:硬装|饰面|地板|地面)|(?:硬装|地面|地板)(?:保持)?(?:不变|不动|保留)/.test(raw);
+    const skipDining=/(?:不需要|不用|不必|不要|别|不)(?:再|新|多|加|摆|放|添|做|布置|一张|留){0,4}(?:餐桌|用餐区|餐厅|餐椅)/g;
+    const skipBed=/(?:不需要|不用|不要|不能|禁止|别|不)(?:在书房|给书房|再|新|多|加|安|增|摆|放|添|布置|一张|单人|双人|兼作|改成|做){0,6}(?:床(?!头)|客卧|卧室|客房)/g;
+    const noDining=!!raw.match(skipDining);
+    const keepStudy=!!raw.match(skipBed)||/(?:保留|保持|独立|不改|不动|只当|只做|只用作)(?:原有|现有|独立|的)?书房|书房[^，,。；;]{0,6}(?:独立|不变|保留|不动|不改|只办公|只用来办公)/.test(raw);
     const excludeFurniture=/(?:不要|不用|不加|不放|不摆|不需要|不布置)(?:新|任何|新增|加|摆|布置|放|添置){0,2}(?:家具|软装)/.test(raw);
     // 先排除否定句，再识别要执行的动作。原话完整保留给项目记录。
-    const t=raw.replace(/(?:不需要|不用|不必|不要|别|不)(?:再|去|加|改|做|原有|现有|动|考虑|调整|规划|设计|布置|放|摆|新增|增加|全屋|的){0,4}(?:电路|用电|水电|电气|插座|点位|灯位|开关|布线|网口|双人办公|办公|书桌|阅读角|家具|软装|硬装|地板|地面)/g,'')
+    const t=raw.replace(skipDining,'').replace(skipBed,'')
+      .replace(/(?:不需要|不用|不必|不要|别|不)(?:再|去|加|改|做|原有|现有|动|考虑|调整|规划|设计|布置|放|摆|新增|增加|全屋|的){0,4}(?:电路|用电|水电|电气|插座|点位|灯位|开关|布线|网口|双人办公|办公|书桌|阅读角|家具|软装|硬装|地板|地面)/g,'')
       .replace(/(?:保留|保持)(?:原有|现有|原|的){0,2}(?:电路|点位|家具|软装|硬装|地板|地面)/g,'')
       .replace(/(?:电路|用电|点位|硬装|软装|家具|地面|地板)(?:先|保持)?(?:别动|不变|不动|保留|不要)/g,'');
     const picked=selected?.kind==='furn'?s.furniture.find(f=>f.id===selected.id):null;
@@ -109,10 +158,10 @@ const Intent = (() => {
     const ambiguous=exact.length===1||matching.some(r=>r.id===focus?.id)?[]:matching.length>1?matching:[];
     const global=/全屋|整屋|所有房间|全部空间|每个房间|全房/.test(t);
     const theme=/胡桃|复古|中古|深木/.test(t)?'walnut':/奶油|法式/.test(t)?'cream':/灰|现代|极简|冷色/.test(t)?'grey':/原木|橡木|日式|自然风|木质|北欧/.test(t)?'oak':null;
-    const target=price(t);
+    const total=price(t),target=total||0;
     const count=t.match(/([一二三四五六两\d])(?:个|处|组|张|只|盏|把)/)?.[1];
     const n=Math.max(1,Math.min(6,Number(count)||'一二三四五六'.indexOf(count)+1||(count==='两'?2:1)));
-    const people=t.match(/(?:一家)?[一二三四五六七八九两\d]+(?:口(?:之家|人)?|人(?:居住|住|家庭))|[小孩夫妻宝宝老人父母]+同住/)?.[0];
+    const people=D.household(t).label;
     const protect=Object.entries(furnitureTerms).filter(([word])=>new RegExp('(保留|不动|不换|不改|别动|不要移走|不要动|不移动|留下|沿用).{0,5}'+word+'|'+word+'(不动|不换|保持|保留)').test(raw)).map(([,type])=>type);
     const requests=deviceRequests(raw),devices=requests.filter(d=>!d.skip&&!(d.reserve&&noElectric));
     const device=devices[0];
@@ -126,8 +175,10 @@ const Intent = (() => {
     const ceiling=/吊顶/.test(t)?(/不吊顶|取消吊顶/.test(t)?'keep':/铝/.test(t)?'aluminum':'gypsum'):null;
     const tasks=patterns.filter(([,re])=>re.test(t)).map(([id])=>id).filter(id=>!noElectric||(!D.kinds[id]&&id!=='electrical'));
     let intent=tasks[0];
+    const diningSet=intent==='dining'&&/餐桌.*餐椅|餐椅.*餐桌|[两二三四234]人(?:的)?餐桌/.test(t);
     const forbidden=/拆.{0,4}墙|拆.{0,3}柱|承重墙.{0,5}(打通|去掉|拆掉)|电线规格|断路器|空气开关|电线截面|怎么接线|接线图|几平方的?线/.test(t.replace(/不拆墙|不动承重墙/g,''));
     if(forbidden)intent='safety';
+    else if(/住得下|住不住得下|够.{0,6}住吗|睡得下|睡不睡得下|能住几|床位.{0,6}(够|还差|缺|几个|多少)|几[张个]床|餐位.{0,6}(够|还差|缺|几个|多少)|能坐几人/.test(t)&&!/再加|帮我放|请加/.test(t))intent='capacity';
     else if(/^(?:帮我)?(?:重做|恢复撤销)(?:一步|上一步)?[。！!]*$/.test(t))intent='redo';
     else if(/撤回|撤销|回到上一|恢复上一/.test(t))intent='undo';
     else if(/锁定清单|锁定列表|哪些.*锁|锁.{0,3}(?:哪些|什么)|查看.*锁定|看看.*锁定/.test(t))intent='locked';
@@ -149,18 +200,27 @@ const Intent = (() => {
     else if(/(加|放|添|设|装|布置|摆|换).{0,8}(插座|网口|开关|灯位|灯光|网络口)/.test(t)&&!/(套|电路|开关.*插座|插座.*开关)/.test(t))
       intent=tasks.find(i=>D.kinds[i])||intent;
     else if(!tasks.length&&(floor||wall||ceiling))intent='finish';
-    else if(item&&!equipmentTerms[item]&&/添|加|放|摆|换/.test(t)&&!['dualOffice','office','reading','family','electrical','outlet','light','network','switch','accessible'].includes(intent))intent='add';
+    else if(item&&!diningSet&&!equipmentTerms[item]&&/添|加|放|摆|换/.test(t)&&!['dualOffice','office','reading','family','electrical','outlet','light','network','switch','accessible'].includes(intent))intent='add';
+    if((!raw&&limits.length)||(!intent&&total===null&&!theme&&!people))intent='itemLimit';
+    if(people&&s.furniture.length&&familyClause(raw))intent='profile';
+    if(target&&priceClause(raw))intent=D.budget(s).total>target?'saver':'profile';
     if(!intent&&/面积|多大|几平/.test(t))intent='ask';
     const itemControl=['lock','unlock','locked','move','rotate','remove'].includes(intent);
     if(!intent&&/硬装|软装|风格|配色|墙面颜色/.test(t))intent='style';
     if(!intent&&!theme&&/帮我设计|帮忙设计|帮我规划|设计一下|设计新房|装修一下/.test(t)&&!noElectric&&!excludeFurniture)intent='layout';
-    if(!intent&&!theme&&!people&&!target&&(noElectric||noFurniture||noFinish||excludeFurniture))intent='preserve';
+    if(!intent&&!theme&&!people&&!target&&(noElectric||noFurniture||noFinish||excludeFurniture||noDining||keepStudy))intent='preserve';
+    const reuseBrief=!!s.design.brief&&!theme&&!people&&!target&&!named&&!limits.length&&
+      (!intent||intent==='layout')&&/(?:参照|按照|沿用|根据|按|满足|符合).{0,9}(?:需求|要求)/.test(t)&&
+      /(?:设计|试排|方案|规划|布置)/.test(t);
+    if(reuseBrief)intent='layout';
     const explicit=!!(intent||theme||target||people);
     if(!intent) intent=theme?'style':people?'layout':target?(D.budget(s).total>target?'saver':'profile'):model?.intent||'ask';
     const r=(!exact.length&&matching.some(r=>r.id===focus?.id)&&focus)||named||(!global&&focus)||(!explicit&&!global&&model?.room!=='全屋'&&model?.room&&findRoom(s,model.room));
     const match=t.match(/(?:左|右|上|下)(?:边|面)?(?:移|挪|移动)?(\d+\.?\d*)(毫米|mm|厘米|公分|cm|米|m)?/i);
     const direction=t.match(/(?:向|往)?(左|右|上|下)(?:移|挪|边|面|\d|$)/)?.[1];
     const distance=match?Math.min(5000,+match[1]*(/^(米|m)$/.test(match[2])?1000:/^(厘米|公分|cm)$/.test(match[2])?10:1)):200;
+    const seatCount=t.match(/([两二三四234])(?:把餐椅|人(?:的)?餐桌)/)?.[1];
+    const seats=seatCount?(Number(seatCount)||'一二三四'.indexOf(seatCount)+1||2):4;
     const useDevice=!!device&&(intent==='add'||intent==='appliance');
     const deviceScope=useDevice?(r||deviceRoom(s,device.type)):null;
     return {intent,theme:intent==='finish'||itemControl?null:theme||(!explicit&&D.themes[model?.style]?model.style:null),target,people,explicit,
@@ -168,7 +228,20 @@ const Intent = (() => {
       selection:selected,devices,excludedDevices:requests.filter(d=>d.skip).map(d=>d.type),device:useDevice?device:null,
       itemType:useDevice?device.type:itemControl&&literal?literal.type:furnitureTerms[item],itemName:itemControl?literal?.name:null,n,floor,wall,ceiling,text,direction,distance,protect,
       unknownRoom:!named&&aliases.some(re=>re.test(t))&&!/改成|改为|做成|变成|设计成|需要|想要/.test(t),
-      noElectric,noFurniture:noFurniture||excludeFurniture,noFinish,excludeFurniture};
+      limits,command,reuseBrief,seats,noDining,keepStudy,noElectric,noFurniture:noFurniture||excludeFurniture,noFinish,excludeFurniture};
+  }
+  // 只有明确要换图、提供自己的图时才切换入口。“从一张图到落地”仍按当前图试排。
+  function drawingRequest(input,sample=false){
+    const t=input.trim();
+    if(/CAD|DXF|DWG|JSON|换图层|(?:不|别|取消)[^\n，,。；;]{0,6}(?:上传|导入|换|用我|发图|用自己的)/i.test(t))return null;
+    const pattern=/(?:请|帮我|我想要?|我要|我准备|先|现在|可以|怎么|如何|能不能|我能|我自己){0,4}(?:(?:上传|导入|发给你|传给你|换上|换成|改用|切换到|换|重新上传)(?:一下|成|一张|张|另一张|新的?|我(?:们)?(?:家|自己)?的?|自己家?的?|实际的?){0,4}(?:户型图?|平面图|图片|底图|图)|(?:用|按|根据|基于)(?:我(?:们)?(?:家|自己)?的?|自己家?的?)(?:户型图?|平面图|底图|图)|我(?:家|这里|手上|现在)?有(?:一张|个|张|自己的)?(?:户型图|平面图)|换图|上传图片?|发图)(?:来设计|来试排|重新试排|试试|试排|开始|吗|呢|吧)?/;
+    const match=t.match(pattern);
+    if(!match)return null;
+    const own=/我(?:家|这里|手上|现在)?有|(?:用|按|根据|基于)(?:我|自己)/.test(match[0]);
+    if(own&&!sample&&!/上传|导入|发给你|换|改用|新图/.test(t))return null;
+    const reset=/^(?:重新开始|从头开始|不沿用(?:之前的?|原来(?:的)?)?要求|不[要用]示例(?:需求|要求|方案)?|不带[入上](?:原来|之前)的?要求|全新的?需求)$/;
+    const parts=t.replace(match[0],'').split(/[，,。；;！!？?\n]/).map(v=>v.trim()).filter(Boolean);
+    return {wish:parts.filter(v=>!reset.test(v)).join('，'),reset:parts.some(v=>reset.test(v))};
   }
   // 在“导出”进入普通交付流程之前，先区分 CAD 的方向、格式和否定表达。
   function cadRequest(text){
@@ -179,6 +252,19 @@ const Intent = (() => {
     if(/DWG/.test(t))return 'dwg';
     if(/导出|下载|生成|会审底图|给我|给(?:设计师|电工|施工方).{0,5}底图|出(?:一份|一张|个|CAD|DXF)|^(?:CAD|DXF)(?:图|底图|文件)?[。!?]*$/.test(t))return 'export';
     return null;
+  }
+  function archiveRequest(text){
+    const t=text.normalize('NFKC').replace(/\s/g,'').toUpperCase();
+    return /^(?:请|帮我|我想|想|能不能|可以|让我|给我){0,3}(?:回看|重看|再看|再看看|看看|看下|看一下|重新看|比较|对比|再比较|再对比|重新对比|重新比较|打开)(?:下|一下|看|上次|刚才|当时|原来|之前|那|没选|另一|的){0,5}(?:(?:方案)?A(?:和|与|或|、|\/|对比)?B|(?:方案)?[AB]|[另两那]一?套|[另两那]一?版|两种|上次比选|比选|对比|没选的那版|一版)(?:的|方案|对比|比选|比较|布局|差别|好吗|吗|吧|呢){0,4}[。!?]*$/.test(t);
+  }
+  function reviewRequest(text){
+    const t=text.replace(/\s+/g,'');
+    if(/(?:不要|暂不|不用|不需要|别).{0,3}(?:核对|检查|回顾)/.test(t))return false;
+    if(/(?:核对|检查|对照|确认|复核|回顾)(?:一下|我的|原来的|之前的|设计|生活|项目){0,3}(?:需求|要求)|需求核对/.test(t))return true;
+    // “出一套满足需求的方案”需要试排，只有在询问现有结果时才打开只读核对表。
+    if(/(?:帮我|请|能不能|给我|想要|希望).{0,10}(?:规划|设计|给出|出一|出两|生成|一套|两套|提供)|(?:满足|符合).{0,10}(?:需求|要求)的(?:全屋|整屋|装修)?(?:设计|方案)/.test(t))return false;
+    const asking=/哪些|什么|多少|是否|有没有|还差|了没|没[有能]?满足|还没|漏了|做到哪|[吗么呢未没？?]/.test(t);
+    return asking&&/(?:需求|要求).{0,8}(?:满足|实现|做到|漏了|落实|达成|还差)|(?:满足|实现|达成|符合|漏掉).{0,8}(?:需求|要求)/.test(t);
   }
   // 预览期间的追问可以引用与当前画布不同的分支。注明分支和直接采纳是两种操作。
   function followUp(text){
@@ -197,5 +283,5 @@ const Intent = (() => {
       return {type:'edit',index:idx(branch[1]),text:branch[2]};
     return null;
   }
-  return {parse,findRoom,names,followUp,deviceRoom,cadRequest};
+  return {parse,findRoom,names,archiveRequest,familyClause,priceClause,limitParts,reviewRequest,followUp,deviceRoom,cadRequest,drawingRequest};
 })();

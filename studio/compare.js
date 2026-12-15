@@ -3,7 +3,22 @@ const Compare=(()=>{
   const D=Design;
   const primary=o=>o.state.furniture.find(f=>o.focus?.kind==='furn'&&f.id===o.focus.id)||
     o.state.furniture.find(f=>o.highlights.includes(f.id)&&['desk','bed','sofa','table','wardrobe','bookshelf'].includes(f.type));
+  function capacity(options){
+    const homes=options.map(o=>D.living(o.state));
+    if(!homes.some(h=>h.missing))return null;
+    const [a,b]=homes;
+    const headline='按 '+a.count+' 人常住，A 约 '+a.places+' 个床位，B 约 '+b.places+' 个。';
+    if(a.missing&&b.missing)return {headline,reason:'两版都缺床位，请先确定能否兼用其他房间，再核对分房和用餐安排。'};
+    const choice=a.missing?1:0,letter=choice?'B':'A';
+    const s=options[choice].state;
+    const study=homes[choice].beds.map(f=>D.roomName(s,D.roomAt(s,f.cx,f.cy))).find(name=>/书房/.test(name));
+    const enough=letter+' 的床位数量够用，'+(choice?'A':'B')+' 还差 '+(a.missing||b.missing)+' 个。';
+    const caveat=study?study+'需要兼作卧室，请确认隐私和作息。':'请确认分房和同住安排。';
+    const budget=D.budget(s).remaining;
+    return {headline,reason:enough+caveat+(budget<0?letter+' 已超预算 '+D.money(-budget)+'。':'')};
+  }
   function target(options){
+    if(capacity(options))return null;
     if(!options.every(o=>o.focus))return null;
     const rooms=options.map(o=>{
       if(o.focus?.kind==='room')return o.state.geometry.rooms.find(r=>r.id===o.focus.id);
@@ -12,8 +27,8 @@ const Compare=(()=>{
     });
     return rooms[0]&&rooms.every(r=>r?.id===rooms[0].id)?rooms[0]:null;
   }
-  function info(o){
-    if(!o.focus&&preview.goal==='整屋设计')return D.usable(o.state).length+' 个空间 · '+o.state.furniture.length+' 件家具与设备 · '+o.state.design.points.length+' 处用电需求';
+  function info(o,pair){
+    if(!o.focus&&pair.goal==='整屋设计')return D.usable(o.state).length+' 个空间 · '+o.state.furniture.length+' 件家具与设备 · '+o.state.design.points.length+' 处用电需求';
     const f=primary(o);
     if(f){
       const name=D.roomName(o.state,D.roomAt(o.state,f.cx,f.cy));
@@ -25,6 +40,8 @@ const Compare=(()=>{
   }
   function difference(options,base=preview.base){
     const [a,b]=options;
+    const housing=capacity(options);
+    if(housing)return housing.reason;
     const first=primary(a),second=primary(b);
     const over=options.map(o=>D.budget(o.state).remaining<0);
     if(over[0]!==over[1])return '按当前已列费用，只有方案 '+(over[0]?'B':'A')+' 在目标预算内。还需预留未报价项目的费用。';
@@ -58,29 +75,40 @@ const Compare=(()=>{
     const names=dual?['A','B']:['原方案','调整后'];
     const [a,b]=variants.map(D.budget);
     const totals=new Map();
-    // 新物件在两个方案的 ID 不同，按房间、项目名称和分类对齐，包含所有明细的单价改动。
-    for(const [i,budget] of [a,b].entries())for(const l of budget.lines){
-      const k=JSON.stringify([l.group,l.room,l.name]);
-      if(!totals.has(k))totals.set(k,{label:l.room+' · '+l.name,values:[0,0]});
-      const entry=totals.get(k);
-      entry.values[i]=D.amount(entry.values[i]+l.cost);
+    // 两版新物件的 ID 不同。按空间 ID、品类配对，尺寸变化或同价换款不再显示成一次拆除和一次购入。
+    for(const [i,budget] of [a,b].entries()){
+      const s=variants[i],keys=new Map();
+      for(const f of s.furniture)keys.set('item-'+f.id,['item',D.roomAt(s,f.cx,f.cy)?.id,f.type]);
+      for(const p of s.design.points)keys.set('point-'+p.id,['point',D.roomAt(s,p.x,p.y)?.id,p.kind]);
+      for(const l of budget.lines){
+        const k=JSON.stringify([l.group,keys.get(l.id)||l.id]);
+        if(!totals.has(k))totals.set(k,{room:l.room,labels:new Set(),values:[0,0]});
+        const entry=totals.get(k);
+        entry.labels.add(l.name);
+        entry.values[i]=D.amount(entry.values[i]+l.cost);
+      }
     }
-    const lines=[...totals.values()].map(t=>({...t,diff:D.amount(t.values[1]-t.values[0])}))
+    const lines=[...totals.values()].map(t=>({values:t.values,label:t.room+' · '+[...t.labels].join(' / '),diff:D.amount(t.values[1]-t.values[0])}))
       .filter(t=>t.diff).sort((x,y)=>Math.abs(y.diff)-Math.abs(x.diff));
     const money=v=>'¥'+Math.abs(v).toLocaleString('zh-CN',{maximumFractionDigits:2});
     const diff=D.amount(b.total-a.total);
     const text=[diff?names[1]+' 比 '+names[0]+' '+(diff>0?'多 ':'少 ')+money(diff)+'。':names[0]+' 与 '+names[1]+' 的已列费用相同。'];
-    for(const row of lines.slice(0,3)){
+    for(const row of lines.slice(0,4)){
       text.push(row.label+'　'+money(row.values[0])+' → '+money(row.values[1])+'，'+(row.diff>0?'增加 ':'减少 ')+money(row.diff)+'。');
     }
-    if(lines.length>3)text.push('另有 '+(lines.length-3)+' 项差异，明细按同一空间的同名项目合计。');
+    if(lines.length>4){
+      const rest=D.amount(lines.slice(4).reduce((sum,l)=>sum+l.diff,0));
+      text.push('其余 '+(lines.length-4)+' 项合计'+(rest?(rest>0?'增加 ':'减少 ')+money(rest):'持平')+'。');
+    }
     if(dual&&pair.options.every(o=>primary(o)?.type==='desk')&&lines.some(row=>row.label.includes('书桌')))
       text.push('书桌按 1.2 m 标准桌参考价折算。'+(pair.options.some(o=>o.warnings.some(t=>t.includes('电视柜')))?'电视柜按件计价，更换柜体和迁移接口的实际费用还需询价。':''));
     else text.push('仅比较已列项目，施工人工和运费等另核。');
     return text.join('\n');
   }
   function advice(pair){
-    if(pair.options.length!==2)return '目前只有一版满足条件。可以查看原方案和本版的费用差异，或提出希望保留的物件。';
+    if(pair.options.length!==2)return D.living(pair.options[0].state).warnings[0]||'目前有一版可供预览。可以查看原方案和本版的费用差异，或提出希望保留的物件。';
+    const housing=capacity(pair.options);
+    if(housing)return housing.headline+housing.reason+'\n'+costReason(pair);
     const [a,b]=pair.options;
     const amount=pair.options.map(o=>D.budget(o.state).remaining);
     if(amount.some(v=>v<0))return difference(pair.options,pair.base)+'\n'+costReason(pair);
@@ -169,46 +197,53 @@ const Compare=(()=>{
       <svg x="${x-pad}" y="${y-pad}" width="${u-x+pad*2}" height="${v-y+pad*2}" viewBox="${x-pad} ${y-pad} ${u-x+pad*2} ${v-y+pad*2}" overflow="hidden">${plan}</svg>
     </svg>`;
   }
-  function show(layer='layout',zoom=true){
-    if(!preview||preview.options.length!==2)return;
-    const {options}=preview,focus=target(options);
+  function show(layer='layout',zoom=true,history=null){
+    const pair=history||preview;
+    if(!pair||pair.options.length!==2)return;
+    const {options}=pair,focus=target(options);
     const room=zoom&&focus;
-    const summary=difference(options);
+    const housing=capacity(options),summary=difference(options,pair.base);
     const cells=options.map((o,i)=>{
       const b=D.budget(o.state),letter=optionLetter(i);
-      const warn=o.warnings.find(w=>/电视柜|电视与沙发|未标出门洞|开门|通道|屏幕|净空|移走|未找到|厅内|待定位|堆叠/.test(w));
+      const warn=o.warnings.find(w=>/床位初筛|用餐提醒|电视柜|电视与沙发|未标出门洞|开门|通道|屏幕|净空|移走|未找到|厅内|待定位|堆叠/.test(w));
       const pts=o.state.design.points.filter(p=>!room||D.roomAt(o.state,p.x,p.y)?.id===room.id);
       const body=layer==='electric'?(room?D.roomName(o.state,room):'全屋')+' · '+pts.length+' 处需求 · '+pts.filter(p=>p.kind==='switch'&&p.controls).length+' 组开关控制':
-        layer==='hard'?room?D.roomName(o.state,room)+' · '+MATS[o.state.rooms[room.id].mat].name+' · '+(WALL_FINISHES.find(w=>w.id===o.state.rooms[room.id].wall)?.name||'墙面待定'):'硬装已列费用 '+D.money(b.byGroup.hard)+' · '+D.usable(o.state).length+' 个空间':info(o);
+        layer==='hard'?room?D.roomName(o.state,room)+' · '+MATS[o.state.rooms[room.id].mat].name+' · '+(WALL_FINISHES.find(w=>w.id===o.state.rooms[room.id].wall)?.name||'墙面待定'):'硬装已列费用 '+D.money(b.byGroup.hard)+' · '+D.usable(o.state).length+' 个空间':info(o,pair);
+      const continuing=history?(i===history.chosen?'回到当前方案':'预览方案 '+letter):'继续调整方案 '+letter;
+      const primary=history?i!==history.chosen:pair.index===i;
       return `<article>
         <div class="vs-line"><h3><span>${letter}</span>${esc(o.title)}</h3><strong>${D.money(o.price)}</strong></div>
         <div class="vs-figure">${drawing(o,i,room,layer)}</div>
         <div class="vs-notes"><strong>${esc(body)}</strong>
           <p class="${warn?'warning':''}">${esc(warn||o.notes.find(n=>n!==body&&!n.startsWith('风格')&&!n.startsWith('目标')&&!n.includes(' · 目标'))||'可回到画布继续微调。')}</p>
         </div>
-        <button class="btn ${preview.index===i?'primary':'outline'}" data-continue="${i}">继续调整方案 ${letter}${icon('arrow-right')}</button>
-        ${options[0].state.design.style&&options[1].state.design.style&&options[0].state.design.style!==options[1].state.design.style?
+        ${history?.readOnly?'':`<button class="btn ${primary?'primary':'outline'}" data-continue="${i}">${continuing}${icon('arrow-right')}</button>`}
+        ${!history&&options[0].state.design.style&&options[1].state.design.style&&options[0].state.design.style!==options[1].state.design.style?
           `<button class="textbtn vs-mix" data-mix="${i}">${letter} 的布局 + ${optionLetter(1-i)} 的风格</button>`:''}
       </article>`;
     });
     const diff=Math.abs(options[0].price-options[1].price);
     const lower=options[0].price<options[1].price?'A':'B';
-    const cheaper=diff?'方案 '+lower+' 少 '+D.money(diff):'两版已列费用相同';
-    dialog('并排对比',`<div class="vs-wrap">
+    const cheaper=housing?housing.headline:diff?'方案 '+lower+' 少 '+D.money(diff):'两版已列费用相同';
+    const title=history?'上次比选 · 当时采纳 '+optionLetter(history.chosen):'并排对比';
+    dialog(title,`<div class="vs-wrap">
       <div class="vs-toolbar"><div class="pills">${['layout','electric','hard'].map(key=>`<button data-compare-layer="${key}" class="${layer===key?'on':''}">${layerNames[key]}</button>`).join('')}</div>
-        ${focus?`<button class="textbtn" data-compare-zoom>${icon('scan')}${room?'查看全屋':'聚焦'+esc(D.roomName(preview.options[0].state,focus))}</button>`:''}</div>
+        ${focus?`<button class="textbtn" data-compare-zoom>${icon('scan')}${room?'查看全屋':'聚焦'+esc(D.roomName(options[0].state,focus))}</button>`:''}</div>
+      ${history?.readOnly?'<p class="warning vs-archived">项目已有修改，仅展示当时的图纸和费用。当前方案与现场记录保持不变。</p>':''}
       <div class="vs-pair">${cells.join('')}</div>
       <div class="vs-why">${icon('sparkles')}<div><strong>${cheaper}</strong>　${esc(summary)}</div></div></div>`,true);
-    all('[data-compare-layer]').forEach(btn=>btn.onclick=()=>show(btn.dataset.compareLayer,zoom));
+    all('[data-compare-layer]').forEach(btn=>btn.onclick=()=>show(btn.dataset.compareLayer,zoom,history));
     const toggle=$('[data-compare-zoom]');
-    if(toggle)toggle.onclick=()=>show(layer,!zoom);
+    if(toggle)toggle.onclick=()=>show(layer,!zoom,history);
     all('[data-mix]').forEach(btn=>btn.onclick=()=>{
       const i=+btn.dataset.mix;
       closeDialog();submitGoal(optionLetter(i)+' 的布局，配 '+optionLetter(1-i)+' 的风格');
     });
     all('[data-continue]').forEach(btn=>btn.onclick=()=>{
-      closeDialog();showOption(+btn.dataset.continue);changeLayer(layer);$('#request').focus();
+      closeDialog();
+      if(history)return previewArchive(history,+btn.dataset.continue,layer);
+      showOption(+btn.dataset.continue);changeLayer(layer);$('#request').focus();
     });
   }
-  return {show,difference,costReason,advice,blend};
+  return {show,capacity,difference,costReason,advice,blend};
 })();

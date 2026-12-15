@@ -7,6 +7,10 @@ const Delivery=(()=>{
   const caveat='本方案用于设计沟通和现场复核。图纸、点位与参考价不可直接用于施工或结算。';
   const assumptions='地面含设定损耗，墙面默认按周长乘层高估算，未扣门窗或开放边。电路按需求点计费，未核算配电与线管工程量。拆除、防水、人工、运费等需按实际报价另列。';
   let tab='overview',group='',costRoom='',exporting=false;
+  // 仅在本次交付窗口内共享选择，切换标签或从 CAD 返回不会丢失。关闭后不写回项目。
+  let cadProject=null;
+  const includeCad=()=>cadProject===state&&Cad.ready(state);
+  const packageLabel=()=>includeCad()?'下载含 CAD 的交付包':'下载交付包';
   const price=n=>Number(n).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
   const stamped=(s,id,sig)=>D.outstanding(s,sig,id).length?'整改待跟进':
     D.complete(s,id,sig)?'已核对':s.design.tasks[id]?.stamp?'变更后待复核':'待核对';
@@ -151,7 +155,7 @@ const Delivery=(()=>{
       <div id="deliveryContent">${(!b.ready||state.design.review)?'<div class="caveat">草稿待核对。缺少比例或有效房间边界时不计算地墙顶工程量。</div>':''}${content}</div>
       <div class="delivery-footer"><span>含项目需求和备注，不含原图与聊天历史。${caveat}</span>
         <button class="btn outline" data-export="png">${icon('image')}导出${is3D()?'3D':layerNames[currentLayer]}图</button>
-        <button class="btn primary" data-export="zip" ${exporting?'disabled':''}>${icon('download')}${exporting?'生成中…':'下载交付包'}</button>
+        <button class="btn primary" data-export="zip" ${exporting?'disabled':''}>${icon('download')}${exporting?'生成中…':packageLabel()}</button>
       </div>`,true);
     if(!reset)$('#deliveryContent').scrollTop=scroll;
     $('.delivery-tabs .on')?.scrollIntoView({block:'nearest',inline:'nearest'});
@@ -159,6 +163,7 @@ const Delivery=(()=>{
   }
   function open(next='overview',roomId=''){
     if(preview)return toast('请先采纳或放弃预览');
+    if(!modal.open||cadProject!==state)cadProject=null;
     tab=next;group='';costRoom=state.geometry.rooms.some(r=>r.id===roomId)?roomId:'';closeDrawers();refresh(true);
   }
   async function locate(view,sel){
@@ -236,7 +241,7 @@ const Delivery=(()=>{
     all('[data-export]').forEach(b=>b.onclick=()=>{
       if(b.dataset.export==='cad')return cad(true);
       if(b.dataset.export==='png')return exportPNG();
-      return bundle(b);
+      return bundle(b,includeCad());
     });
   }
 
@@ -258,6 +263,7 @@ const Delivery=(()=>{
   }
   function cad(fromDelivery=false){
     if(preview)return toast('请先采纳或放弃预览');
+    if(!fromDelivery)cadProject=null;
     const s=JSON.parse(snap());
     const isReady=Cad.ready(s);
     const incomplete=Cad.needsReview(s);
@@ -274,15 +280,18 @@ const Delivery=(()=>{
       </div>
       <p class="subtle">CAD 点位对应清单的 X、−Y，清单取整至毫米。可用图下方 1000 mm 标尺核对。DXF 含空间和物件名称，不含原图、聊天、报价与现场备注。</p>
       <div class="caveat">${!isReady?'还没有标定实际长度的墙体，请返回画布确认墙线和比例。':(incomplete?'墙体、开口或房间待核对，图纸会标明草稿。':'')+'仅用于会审。施工前须现场复尺并另出专业图纸。'}</div>
-      ${isReady?`<label class="cad-package"><input type="checkbox" data-cad-zip aria-label="随交付包下载">
+      ${isReady?`<label class="cad-package"><input type="checkbox" data-cad-zip aria-label="随交付包下载" ${includeCad()?'checked':''}>
         <span><b>随交付包下载</b><small>包内另含图纸、需求摘要、报价与现场备注</small></span></label>`:''}
       <div class="dialog-foot"><button class="btn outline" data-return>${fromDelivery?'返回交付中心':'返回画布'}</button>
-        ${isReady?`<button class="btn primary" data-cad-download>${icon('download')}下载 DXF</button>`:''}</div>
+        ${isReady?`<button class="btn primary" data-cad-download>${icon('download')}${includeCad()?packageLabel():'下载 DXF'}</button>`:''}</div>
     </div>`);
     $('[data-return]').onclick=()=>fromDelivery?refresh(true):closeDialog();
     if(!isReady)return;
     const together=$('[data-cad-zip]'),submit=$('[data-cad-download]');
-    together.onchange=()=>{submit.innerHTML=icon('download')+(together.checked?'下载含 CAD 的交付包':'下载 DXF');};
+    together.onchange=()=>{
+      cadProject=together.checked?state:null;
+      submit.innerHTML=icon('download')+(together.checked?packageLabel():'下载 DXF');
+    };
     submit.onclick=async()=>{
       if(together.checked){
         together.disabled=true;
@@ -352,6 +361,7 @@ const Delivery=(()=>{
     const date=new Date().toLocaleDateString('zh-CN');
     const title=esc(s.title);
     const page=(title,body)=>`<section><h2>${title}</h2>${body}</section>`;
+    const evidence=Brief.review(s).rows.map(r=>[r.label,r.value,r.note,r.attention?'优先核实':'图上参考']);
     const htmlTable=([head,...rows])=>rows.length?table(head,rows.map(row=>`<tr>${row.map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join('')):'<p>暂无条目</p>';
     return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${title} · 设计交底书</title>
       <style>*{box-sizing:border-box}body{max-width:1120px;margin:0 auto;padding:5% 4%;font:15px/1.7 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#22352c}h1{font-size:30px;margin:28px 0 8px}h2{font-size:21px;color:#165d48;border-top:1px solid #bed1c7;padding-top:18px;margin:32px 0 15px}p{margin:8px 0}header{font-size:13px;color:#427464;letter-spacing:1px}aside{padding:16px 22px;margin:22px 0;background:#f3f6f3;border-left:4px solid #26735c}section img{display:block;width:100%;max-height:80vh;object-fit:contain}table{border-collapse:collapse;width:100%;font-size:13px;text-align:left}td,th{border-bottom:1px solid #dde4df;padding:7px;vertical-align:top}tr{break-inside:avoid}th{background:#eff6f1;white-space:nowrap}.table-wrap{overflow:auto}td{overflow-wrap:anywhere}small{color:#61776b}@page{size:A4 landscape;margin:12mm}@media print{body{padding:0;max-width:none;font-size:11pt}body,td,th{print-color-adjust:exact}section{break-before:page}h2{margin:0 0 5mm}section img{max-height:155mm}table{font-size:9pt}.table-wrap{overflow:visible}td,th{padding:4px}}</style></head>
@@ -364,7 +374,9 @@ const Delivery=(()=>{
       <p><small>可用浏览器打印为 PDF。导入附带的 plan.json 可继续编辑。包内含已采纳的需求摘要、价格与现场备注，不含原始图片和对话历史。</small></p>
       ${withCad?'<p><b>随附 CAD 会审底图</b>　图纸/会审底图.dxf 为 1:1 毫米制。请核对 1000 mm 校核段，点位对应电路需求表的 X、−Y。虚线 E-CONTROL 表示开关控制，实际布线需另行设计。</p>':''}
       ${decisionNotes(s,true)}
-      ${page('待确认事项',htmlTable(tables['待确认事项']))}
+      ${page('需求核对',htmlTable([['项目','当前图纸','判断依据和复核内容','提示'],...evidence])+
+        '<p><small>以上内容来自本版图纸，尚未核对现场尺寸、同住习惯和实际设备条件。</small></p>'+
+        '<h2>待确认事项</h2>'+htmlTable(tables['待确认事项']))}
       ${images.map(([name,url])=>page(name,`<img src="${url}" alt="${name}">`)).join('')}
       ${s.design.points.length?page('分组意向与设备功率',`<p>仅累加已录入的功率，不代表回路负荷。分组和设备参数请在电路会审时核对。</p>`+
         htmlTable([['分组意向','点位编号','功率已填 / 总数','已填功率之和'],...groupRows(s)])):''}
@@ -394,7 +406,15 @@ const Delivery=(()=>{
       const archive=await ZipStore.build(files);
       if(download(filename(s)+(withCad?'-设计交付包-含CAD.zip':'-设计交付包.zip'),archive))toast('交付包已生成，含 '+files.length+' 份文件');
     }catch(e){console.error(e);toast('交付包生成失败，可先保存可编辑副本');}
-    finally{exporting=false;button.disabled=false;button.innerHTML=original;}
+    finally{
+      exporting=false;button.disabled=false;button.innerHTML=original;
+      // 导出期间用户可能已经切到另一页，旧按钮已移除。
+      const current=$('[data-export="zip"]');
+      if(current&&current!==button){
+        current.disabled=false;
+        current.innerHTML=icon('download')+packageLabel();
+      }
+    }
   }
   return {open,backup,cad,onePlan,reports,groupRows,csv,report,planFile};
 })();

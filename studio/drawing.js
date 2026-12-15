@@ -105,6 +105,16 @@ function drawOverlay(){
       delta+=`<rect x="${-f.w/2}" y="${-f.d/2}" width="${f.w}" height="${f.d}" transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})" fill="#df8654" fill-opacity=".09" stroke="#b85023" stroke-width="${2*k}" stroke-dasharray="${5*k} ${3*k}"/>`;
     }
   }
+  // 需求核对定位的是预览里的同一件家具，切换候选后随选区一起清除。
+  const focused=preview?.override?.kind==='furn'&&getF(preview.override.id);
+  if(focused&&currentLayer!=='hard'){
+    const f=focused,pad=6*k;
+    delta+=`<rect x="${-f.w/2-pad}" y="${-f.d/2-pad}" width="${f.w+2*pad}" height="${f.d+2*pad}" rx="${7*k}" transform="translate(${f.cx} ${f.cy}) rotate(${f.rot})" fill="#17654f" fill-opacity=".12" stroke="#074b36" stroke-width="${2.5*k}"/>`;
+  }
+  const linked=electric&&(focused||(ui.sel?.kind==='furn'&&getF(ui.sel.id)));
+  if(linked)for(const p of state.design.points.filter(p=>p.itemId===linked.id)){
+    delta+=`<circle cx="${p.x}" cy="${p.y}" r="${pointRadius(view.s)+2*k}" fill="none" stroke="#07583e" stroke-width="${1.5*k}" stroke-dasharray="${3*k} ${2*k}"/>`;
+  }
   const line=!Design.isMeasured(state)&&ui.tool!=='calibrate'&&calibrationEdge();
   if(line){
     const {a,b}=line;

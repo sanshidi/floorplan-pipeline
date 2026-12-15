@@ -12,7 +12,7 @@ const Planner = (() => {
   function furnishing(type,w,d) {
     const it=LIB.flatMap(c=>c.items).find(i=>i[0]===type);
     const f=F(type,it[1],0,0,w||it[2],d||it[3],0,it[4]);
-    if (type==='bed') f.name=f.w>1300?'双人床':'单人床';
+    if (type==='bed') f.name=f.w>=1500?'双人床':'单人床';
     if (type==='sofa') f.name=f.w>2100?'三人沙发':'双人沙发';
     return f;
   }
@@ -67,6 +67,13 @@ const Planner = (() => {
           b[front]+=front<2?-extraClearance:extraClearance;
           blocks.push(b);
         }
+      }
+    }
+    if(['bed','table','bookshelf'].includes(group[0].type)){
+      // 已放的办公椅面向桌子，新家具不能再占用椅背后 420 mm 拉椅距离。
+      for(const f of s.furniture.filter(f=>f.type==='officechair'&&W.containsPoint(r.poly,f.cx,f.cy))){
+        const back=[1,2,3,0][Math.round((f.rot+360)%360/90)%4];
+        const b=D.rect(f);b[back]+=back<2?-420:420;blocks.push(b);
       }
     }
     const floorItems=group[0].type!=='rug';
@@ -229,7 +236,7 @@ const Planner = (() => {
   }
 
 
-  function setFor(goal,variant,custom) {
+  function setFor(goal,variant,custom,seats=4) {
     const f=furnishing, small=variant===1;
     const located=(item,cx,cy,rot=0)=>Object.assign(item,{cx,cy,rot});
     switch(goal) {
@@ -240,7 +247,11 @@ const Planner = (() => {
       }
       case 'reading':return [f('armchair',small?700:850,small?720:850),located(f('floorlamp',340,340),small?560:640,0)];
       case 'storage':return [f(small?'bookshelf':'wardrobe',small?850:1500,small?300:550)];
-      case 'dining':return [f('table',small?1000:1400,750),...[-1,1].flatMap(k=>[-1,1].map(j=>located(f('chair',410,430),j*(small?245:340),k*665,k>0?180:0)))];
+      case 'dining':{
+        const chairs=[-1,1].flatMap(k=>(seats===2||seats===3&&k<0?[0]:[-1,1]).map(j=>
+          located(f('chair',410,430),j*(small?245:340),k*665,k>0?180:0)));
+        return [f('table',small?1000:1400,750),...chairs];
+      }
       case 'sleep':return [f('bed',small?1200:1800,2000)];
       case 'lounge':return [f('sofa',small?1700:2300,880),located(f('coffeetable',small?800:1150,550),0,1140)];
       case 'kitchen':return [f('counter',small?1000:1600,600),located(f('fridge',650,650),small?890:1190,0)];
@@ -261,6 +272,9 @@ const Planner = (() => {
       if(!attempt([furnishing('wardrobe',small?1250:1800,540)],530)&&!small)
         attempt([furnishing('wardrobe',1200,510)],530);
     }
+    if(use==='office'&&q.sharedStudy){
+      attempt([furnishing('bed',1200,2000)],520);
+    }
     if(use==='office'&&!/不要书架|不放书架|不需要书架/.test(q.text))
       attempt([furnishing('bookshelf',small?860:1280,310)],510);
     if(use==='bath'&&!/不做淋浴|不要淋浴|干区/.test(q.text))
@@ -272,7 +286,7 @@ const Planner = (() => {
         s.furniture.push(sink);added.push(sink);
       }
     }
-    if(use==='lounge'&&W.polyAreaM2(r.poly)>21&&
+    if(use==='lounge'&&!q.waitForDining&&!q.noDining&&W.polyAreaM2(r.poly)>21&&
         !s.geometry.rooms.some(o=>o.id!==r.id&&/餐厅/.test(D.roomName(s,o)))&&
         !q.tasks?.includes('dining')&&!/不.{0,4}(餐桌|用餐区|餐厅)|双人办公|工作区/.test(q.text)){
       const table=furnishing('table',small?900:1100,680);
@@ -393,7 +407,17 @@ const Planner = (() => {
       if(out.missed.length)warnings.push(D.roomName(s,room)+' 空间有限，'+out.missed.join('、')+' 待定位');
     }
     let itemFocus=null;
-    if(q.device&&['appliance','add'].includes(q.intent)){
+    const useExisting=q.intent==='dualOffice'&&!/(?:另|再|多|还要|第二|又)(?:外|新|来|加|要|添|放|摆|一|个|张|套){0,5}(?:双人|工位|两人|两张|两个|书桌)/.test(q.text);
+    const office=useExisting&&Brief.workstation(s,r);
+    if(office?.fits){
+      const {desk}=office;
+      const message=name+'已有 '+desk.w+' × '+desk.d+' mm 书桌和 '+office.count+' 把椅子，沿用这组双人工位。';
+      if(!q.noElectric)power(r,null,null,1,[desk]);
+      if(JSON.stringify(s)===keep)return {ask:message,readOnly:true,reused:true};
+      title=name+' · 沿用双人工位';
+      notes.push(message);highlights.push(desk.id);
+      itemFocus={kind:'furn',id:desk.id};
+    }else if(q.device&&['appliance','add'].includes(q.intent)){
       if(!q.room&&scope.length>1)return {ask:'请选择'+q.device.word+'所在的空间。',ambiguous:scope};
       const place=(f,accept)=>placeGroup(s,r,[f],variant,null,0,accept)[0];
       const result=Equipment.propose(s,r,q,furnishing(q.device.type),place,pickPoint);
@@ -492,6 +516,11 @@ const Planner = (() => {
       let count=0;
       const unnamed=scope.some(room=>/^房间\s*\d+$/.test(D.roomName(s,room)));
       const sorted=[...scope].sort((a,b)=>W.polyAreaM2(b.poly)-W.polyAreaM2(a.poly));
+      const family=D.living(s).count;
+      const initial=!q.room&&!s.furniture.length&&family>1;
+      // 只有从空图开始时才试排兼用书房。卧室先布置，按实际剩余床位判断。
+      if(initial)sorted.sort((a,b)=>Number(/书房/.test(D.roomName(s,a)))-Number(/书房/.test(D.roomName(s,b))));
+      const main=sorted.find(room=>/主卧|主人房/.test(D.roomName(s,room)))||sorted.find(room=>/卧室|卧房/.test(D.roomName(s,room)));
       for (const [i,room] of sorted.entries()){
         if(s.furniture.some(f=>W.containsPoint(room.poly,f.cx,f.cy)))continue;
         const label=D.roomName(s,room);
@@ -499,14 +528,18 @@ const Planner = (() => {
           /客厅|起居/.test(label)?'lounge':/过道|阳台/.test(label)?'skip':i===0?'lounge':i===1?'sleep':variant?'reading':'office';
         if (use==='skip')continue;
         const excluded=new Set([...(q.excludedDevices||[]),...(q.devices||[]).filter(a=>a.reserve).map(a=>a.type)]);
-        const pieces=i=>setFor(use,i).filter(f=>!excluded.has(f.type));
+        const couple=initial&&room===main&&use==='sleep';
+        const pieces=i=>couple&&i?[furnishing('bed',1500,2000)]:setFor(use,i).filter(f=>!excluded.has(f.type));
         let added=placeGroup(s,room,pieces(variant),variant);
         if(!added.length&&!variant){
           added=placeGroup(s,room,pieces(1),1);
           if(added.length)notes.push(label+' 净空有限，采用紧凑规格');
         }
+        if(!added.length&&couple)added=placeGroup(s,room,setFor('sleep',1),1);
         if(!added.length){warnings.push(label+' 未找到无冲突位置，已留空');continue;}
-        added.push(...completeRoom(s,room,use,added,variant,q));
+        const sharedStudy=initial&&variant&&use==='office'&&/书房/.test(label)&&!q.keepStudy&&
+          !q.tasks?.includes('sleep')&&D.living(s).missing>0;
+        added.push(...completeRoom(s,room,use,added,variant,{...q,sharedStudy}));
         if(use==='bath'||use==='kitchen')warnings.push('厨卫设备为占位意向，需核对上下水、烟道、燃气及原有管井。');
         count+=added.length;
         notes.push(label+' · '+[...new Set(added.map(f=>f.name))].join('、'));
@@ -536,7 +569,11 @@ const Planner = (() => {
       title=variant?'浅柜收纳':'大容量收纳';layer='soft';
       notes.push(...included,'保留厨卫、阳台和过道，避免影响通行');
     } else if(['office','dualOffice','reading','storage','dining','sleep','add'].includes(q.intent)){
-      let group=setFor(q.intent,variant,q.itemType);
+      const group=setFor(q.intent,variant,q.itemType,q.seats);
+      if(group[0].type==='bed'){
+        if(/单人床/.test(q.text))group[0]=furnishing('bed',1200,2000);
+        else if(/双人床/.test(q.text))group[0]=furnishing('bed',variant?1500:1800,2000);
+      }
       let result=[];
       if(q.intent==='dualOffice'){
         const fit=mediaOffice(s,r,group,q,variant===1);
@@ -548,7 +585,11 @@ const Planner = (() => {
       }
       if(!result.length)result=placeGroup(s,r,group,variant,q.picked);
       const removable=s.furniture.filter(f=>!protectedItem(q,f)&&['plant','sidetable','armchair','coffeetable','beanbag'].includes(f.type)&&W.containsPoint(r.poly,f.cx,f.cy));
-      if(!result.length&&!q.noFurniture){
+      if(!result.length&&q.autoDining){
+        const other=variant?0:1;
+        result=placeGroup(s,r,setFor('dining',other),other);
+      }
+      if(!result.length&&!q.noFurniture&&!q.autoDining){
         for(const f of removable){
           s.furniture=s.furniture.filter(it=>it.id!==f.id);
           result=placeGroup(s,r,group,variant,q.picked);
@@ -588,7 +629,8 @@ const Planner = (() => {
       highlights.push(...allPoints.map(p=>p.id));
     }
     if(JSON.stringify(s)===keep)return ask(warnings[0]||'这项设置已在当前方案中。可以换一个目标或选择具体房间。');
-    if(q.people||q.intent==='profile') d.brief=q.text.slice(0,240);
+    if(!q.inBundle&&typeof Brief!=='undefined'&&(q.people||q.intent==='profile'||q.intent==='dualOffice'||q.theme&&!q.room||Brief.priceClause(q.command??q.text)))
+      d.brief=Brief.remember(d.brief,q);
     const b=D.budget(s);
     if(b.remaining<0)warnings.push('已列费用仍超预算 '+D.money(-b.remaining)+'，未计遗漏工程。');
     d.lastGoal=q.text.slice(0,280);
@@ -601,11 +643,45 @@ const Planner = (() => {
 
 
   function proposals(s,q) {
+    const limitNotes=state=>Brief.limitRows(state,q.limits).map(line=>line.label+'，'+line.value+'。'+line.note);
+    const limitReply=()=>({readOnly:true,ask:['单项限价核对 · 全屋预算和报价保持不变。',...limitNotes(s)].join('\n')});
+    if(q.intent==='itemLimit')return limitReply();
+    if(q.intent==='capacity'){
+      const home=D.living(s,D.household(q.people).count);
+      const prefix=home.count?'按 '+home.count+' 人常住，':'';
+      const lines=[prefix+'图上有 '+home.beds.length+' 张床，约 '+home.places+' 个床位，餐桌旁约 '+home.seats+' 把椅子。',
+        home.missing?'还差 '+home.missing+' 个床位。':home.count?'床位数量初步够用。':'',
+        home.warnings.find(line=>line.startsWith('用餐提醒')),
+        '宽 1.5 m 及以上的床按双人估算，其余常规床按单人估算。请核对分房、同住意愿和现场尺寸。'].filter(Boolean);
+      return {ask:lines.join('\n'),readOnly:true};
+    }
     const locked=s.furniture.filter(f=>f.locked);
     if(q.intent==='locked')return {ask:locked.length?
       '以下物件已锁定，助手会保留它们的位置、尺寸和颜色。\n'+locked.map(f=>'· '+D.roomName(s,D.roomAt(s,f.cx,f.cy))+' · '+f.name+' '+f.w+' × '+f.d+' mm').join('\n'):
       '还没有锁定物件。可以选中家具说“锁定这个”，或在属性里勾选锁定。'};
     const result=generate(s,q);
+    if(q.limits?.length&&!result.options&&q.target===s.design.target&&Intent.priceClause(q.command))return limitReply();
+    for(const option of result.options||[]){
+      if(q.limits?.length)option.notes.unshift(...limitNotes(option.state));
+      const home=D.living(option.state);
+      if(!home.count)continue;
+      option.warnings.unshift(...home.warnings);
+      const study=D.usable(s).filter(r=>/书房/.test(D.roomName(s,r)));
+      if(study.length!==1||q.keepStudy||q.noFurniture||q.intent==='electrical'||D.kinds[q.intent])continue;
+      const room=study[0],label=D.roomName(s,room);
+      const inStudy=f=>W.containsPoint(room.poly,f.cx,f.cy);
+      const shared=home.beds.find(inStudy);
+      const furnished=option.state.furniture.some(f=>inStudy(f)&&f.type==='desk');
+      const firstLayout=!s.furniture.length&&furnished&&(result.goal==='整屋设计'||q.intent==='layout');
+      if(shared&&firstLayout){
+        option.title=label+'兼卧室';
+        option.notes.unshift(label+'保留书桌，加一张'+shared.name+'。请核对日常作息、采光和私密性。');
+      }
+      if(home.missing&&!shared){
+        if(firstLayout)option.title='保留独立'+label;
+        option.prompts=[...(option.prompts||[]),label+'试放一张单人床'];
+      }
+    }
     if(!locked.length||!result.options||q.intent==='unlock')return result;
     // 保护既有物件的完整快照，新增求解器也不能绕过此检查。
     const valid=result.options.filter(o=>locked.every(f=>

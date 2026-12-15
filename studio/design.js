@@ -269,6 +269,28 @@ const Design = (() => {
     }
     return messages;
   }
+  // 只认明确说出的人数。无数字的“父母同住”仍可记录，不能由此假定全家的总人数。
+  function household(text=''){
+    const t=String(text).replace(/\s/g,'');
+    const match=[...t.matchAll(/(?:一家)?([一二三四五六七八九十两]|\d{1,2})(?:口(?!插座|网口|开关|充电器|面板)(?:之家|人)?|人(?:一起住|居住|常住|同住|住|家庭))|(?:常住|住了|家里有|共住)([一二三四五六七八九十两]|\d{1,2})人|([一二三四五六七八九两]|\d)大([一二三四五六七八九两]|\d)小/g)].at(-1);
+    if(!match)return {count:0,label:t.match(/[小孩夫妻宝宝老人父母]+同住/)?.[0]};
+    const number=n=>Number(n)||(n==='两'?2:'一二三四五六七八九十'.indexOf(n)+1);
+    return {count:match[3]?number(match[3])+number(match[4]):number(match[1]||match[2]),label:match[0]};
+  }
+  // 依照平面家具规格初筛，不能从人数推断谁同床。移动、改尺寸或导入旧方案都重新核对。
+  function living(s,expected=0){
+    const profile=String(s.design.residents).trim();
+    const count=expected||household(/^(?:[一二三四五六七八九十两]|\d{1,2})人$/.test(profile)?'常住'+profile:profile).count;
+    const beds=s.furniture.filter(f=>f.type==='bed'&&f.w>=800&&f.d>=1800&&roomAt(s,f.cx,f.cy));
+    const places=beds.reduce((sum,f)=>sum+(f.w>=1500?2:1),0);
+    const missing=Math.max(0,count-places),warnings=[];
+    if(missing)warnings.push('床位初筛 · '+count+' 人常住，图上约 '+places+' 个床位，还差 '+missing+' 个。请核对分房和同住安排。');
+    const tables=s.furniture.filter(f=>f.type==='table'||f.type==='roundtable'&&!/茶桌/.test(f.name));
+    const seats=s.furniture.filter(f=>f.type==='chair'&&tables.some(table=>
+      overlap(rect(table),rect(f),650)&&roomAt(s,table.cx,table.cy)?.id===roomAt(s,f.cx,f.cy)?.id)).length;
+    if(seats<count&&s.furniture.length)warnings.push('用餐提醒 · '+(tables.length?'餐桌旁约有 '+seats+' 把椅子':'图上还没有餐桌')+'，请确认 '+count+' 人如何一起用餐。');
+    return {count,beds,places,tables,seats,missing,warnings};
+  }
   function issues(s) {
     const d=s.design, p=d.points, warnings=[];
     const add=(label,view,sel=null)=>warnings.push({label,view,sel});
@@ -280,6 +302,7 @@ const Design = (() => {
     if (!s.geometry.openings?.doors?.some(dr=>dr.entry)) add('未标记入户门，无法核对入户动线。','base');
     if (s.demolished.length) add('拆改仅记录意向，需现场鉴定与审批。','base');
     if (s.geometry.rooms.some(r=>/^房间\s*\d+/.test(roomName(s,r)))) add('有未命名空间，建议先指定用途。','layout');
+    for(const message of living(s).warnings)add(message,'layout');
     if (!s.furniture.length) add('尚未布置家具与设备，电路需求可能变化。','soft');
     if (!p.length) add('尚未规划电路点位。','electric');
     if (p.some(t=>t.height==null)) add('有点位缺少安装高度，请与专业人员现场复核。','electric');
@@ -394,6 +417,6 @@ const Design = (() => {
     if(!next)offer('deliver','整理交付资料','现场记录已经全部勾选，仍需核对专业图纸及签字文件。');
     return {last,changed:!!last&&last.stamp!==sig.handover,b,tasks,actions:actions.slice(0,3)};
   }
-  return {init,clone,amount,money,kinds,themes,ceilings,rates,appliances,groups,checklist,budget,roomBudget,majorCosts,issues,
+  return {init,clone,amount,money,kinds,themes,ceilings,rates,appliances,groups,checklist,budget,roomBudget,majorCosts,household,living,issues,
     defectStates,defectLabel,outstanding,saveDefect,rect,overlap,canCover,underCounter,collides,spaceConflicts,wallMounts,linkChanged,obstructsSlide,approaches,clearances,fits,labelPosition,roomAt,roomName,usable,totalArea,perimeter,bounds,isMeasured,isWet,point,signatures,complete,checkIn,recordDecision};
 })();

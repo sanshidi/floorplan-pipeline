@@ -229,3 +229,60 @@
   .deliver-project{display:flex;justify-content:flex-end;padding:0 14px 4px}
   .deliver-project strong,.deliver-project>span{display:none}
 }
+
+/* 新底图只接收这里能看见的设计要求，原方案留在背景。 */
+#drawingDialog{gap:17px}
+#drawingDialog>p{margin:0}
+.drawing-brief{display:grid;grid-template-columns:1fr auto;align-items:center;gap:5px}
+.drawing-brief label{font-size:14px;color:var(--ink);font-weight:550}
+.drawing-brief .textbtn,#drawingDialog .row .textbtn{font-size:13px}
+.drawing-brief textarea,.drawing-brief small{grid-column:1/-1}
+.drawing-brief small{color:var(--danger)}
+.drawing-input button[data-choose-image]{width:100%;min-height:122px;display:flex;flex-direction:column;gap:8px;border-radius:13px;border:1px dashed #98b4a6;background:#f3f8f5;color:var(--accent);white-space:normal;padding:14px}
+.drawing-input button[data-choose-image]:hover{background:var(--tint);border-color:var(--accent)}
+.drawing-input i{width:25px;height:25px}
+.drawing-input button span{font-size:12px;font-weight:400;color:var(--sub)}
+.drawing-input [data-chosen]{margin-top:12px;justify-content:space-between}
+.drawing-input [data-chosen] span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#drawingDialog[aria-busy=true] .drawing-input{pointer-events:none;opacity:.55}
+
+/* 需求核对按原话和实物逐行展示，单行过长仍可在窄屏换行。 */
+.proposal-actions,.evidence-links{display:flex;align-items:center;flex-wrap:wrap;gap:5px 18px}
+.proposal-actions{font-size:13px;line-height:1.6;margin:5px 0 10px}
+.proposal-actions i,.evidence-links i{height:15px;width:15px}
+.proposal-actions .textbtn,.evidence-links .textbtn{display:inline-flex;gap:4px;align-items:center;font-size:inherit}
+.resume .proposal-actions{margin:12px 0}
+.evidence{padding-top:16px}
+.evidence-intro{padding:11px 14px;background:var(--tint);border-radius:11px;color:var(--accent-dark);font-size:13px}
+.evidence-intro p{margin:4px 0 0;color:var(--ink);line-height:1.65;white-space:pre-wrap}
+.evidence-row{padding:11px 0 9px;border-bottom:1px solid var(--line);line-height:1.55;overflow-wrap:anywhere}
+.evidence-row>div:first-child{display:flex;gap:5px 12px;justify-content:space-between;align-items:baseline;flex-wrap:wrap;font-size:14px}
+.evidence-row strong{font-variant-numeric:tabular-nums;font-weight:600;color:var(--accent-dark)}
+.evidence-row.attention strong{color:#9d5b1c}
+.evidence-row small{display:block;margin-top:4px;color:var(--sub);font-size:13px}
+.evidence-links{margin-top:5px;font-size:13px;gap:4px 14px}
+.evidence-links .textbtn{white-space:normal;overflow-wrap:anywhere}
+.evidence .subtle{margin-top:11px;font-size:12px}
+@media(min-width:680px){
+  #modal:has(.evidence){width:min(590px,calc(100vw - 40px))}
+  .evidence-row{display:grid;grid-template-columns:minmax(0,1fr) auto;column-gap:16px;align-items:center}
+  .evidence-row>div:first-child{justify-content:flex-start;gap:12px}
+  .evidence-row small{grid-column:1}
+  .evidence-links{grid-area:1 / 2 / 3 / 3;display:grid;justify-items:end;margin:0}
+}
+@media(max-width:520px){
+  .evidence-row{padding:11px 0}
+  .evidence-row>div:first-child{font-size:13px}
+  .evidence-links .textbtn{min-height:30px}
+  .evidence .dialog-foot .btn{font-size:13px;padding:0 11px}
+  .proposal-actions{gap:6px 16px;margin:5px 0}
+}
+.proposal-actions .mobile-drawing{display:none}
+@media(max-width:820px) and (min-height:541px){
+  .proposal-actions .mobile-drawing{display:inline-flex}
+  .proposal-actions{column-gap:13px}
+}
+@media(max-width:355px){
+  .proposal-actions{font-size:12px;column-gap:10px}
+  .proposal-actions .mobile-drawing i{display:none}
+}

@@ -272,3 +272,12 @@ body.m3d:has(#fab:not(:empty)) #hint3d{display:none}
 .pending-brief i{width:15px;height:15px}
 .pending-brief small{display:-webkit-box;grid-column:1/-1;font-size:13px;line-height:1.65;color:var(--sub);overflow:hidden;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow-wrap:anywhere}
 .pending-brief:hover{box-shadow:inset 0 0 0 1px var(--accent)}
+
+/* 示例提案可以只带文字要求换图。手机紧凑输入条将同一入口移至提案下。 */
+#composer [data-action="upload"] span{display:none}
+#composer .icon-btn.with-requirements{width:auto;gap:4px;padding:0 10px 0 7px;font-size:12px;color:var(--accent);background:var(--tint);border-radius:16px;border-color:transparent}
+#composer .with-requirements i{width:15px;height:15px}
+#composer .with-requirements:hover{box-shadow:inset 0 0 0 1px #99b9aa}
+#composer .with-requirements span{display:inline}
+#composer .with-requirements+.scope{min-width:0}
+#composer .with-requirements+.scope span{max-width:89px}
