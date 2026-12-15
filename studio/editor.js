@@ -516,26 +516,7 @@ function roomLabelsFor(s,layer,scale,marked=null){
     const half=size*Math.max(Array.from(display).reduce((n,c)=>n+(c.charCodeAt(0)>255?1:.6),0),measured&&!electric?3.35:1)*.5;
     const original=r.at||WallWorkbench.centroid(r.poly);
     const inset=measured&&layer!=='electric'?size*.99:size*.2;
-    let best;
-    const test=(x,y)=>{
-      const rect=[x-half,y-size*.9,x+half,y+inset];
-      if(!Design.fits(r,rect))return;
-      const hit=points.some(p=>Design.overlap(rect,[p.x-radius,p.y-radius,p.x+radius,p.y+radius],30));
-      const collides=used.some(b=>Design.overlap(rect,b,size*.35));
-      const onItem=furnishings.some(b=>Design.overlap(rect,b));
-      const score=Math.hypot(x-original[0],y-original[1])+(hit?1e6:0)+(collides?1e5:0)+(onItem?620:0);
-      if(!best||score<best.score)best={x,y,rect,score};
-    };
-    test(...original);
-    if(!best||best.score>0){
-      const xs=[],ys=[];
-      for(let i=1;i<8;i++){xs.push(x0+(x1-x0)*i/8);ys.push(y0+(y1-y0)*i/8);}
-      if(points.length){
-        xs.push(x0+half+28,x1-half-28,original[0]);
-        ys.push(y0+size*.9+28,y1-inset-28,original[1]);
-      }
-      for(const x of xs)for(const y of ys)test(x,y);
-    }
+    const best=Design.labelPosition(r,{original,size,half,inset,points,radius,used,furnishings});
     if(points.length&&(!best||best.score>=1e5))return '';
     if(best)used.push(best.rect);
     const {x,y}=best||{x:original[0],y:original[1]};

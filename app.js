@@ -646,6 +646,18 @@ async function submitGoal(value,opts={}){
     }
     renderChat();return Site.edit(site);
   }
+  const cad=Intent.cadRequest(command);
+  if(cad){
+    choiceFollow=null;
+    if(cad==='skip')return reply('已跳过 CAD 操作，保留当前方案。');
+    if(cad==='import')return reply('目前可以导出 DXF，暂不支持读入 CAD 文件。请先把俯视平面图另存为 PNG、JPEG 或 WebP，保留一条清晰的已知尺寸，再导入核图。',[],preview?[]:[['upload','导入户型图']]);
+    if(cad==='dwg')return reply('目前提供可编辑的 DXF 2007。需要 DWG 时，可以在支持该格式的 CAD 软件中打开 DXF 后另存。',[],preview?[]:[['cad','查看 CAD 会审底图']]);
+    if(preview)return reply('请先采纳或放弃预览，再按确认后的图纸导出 CAD 会审底图。');
+    if(!WALLS.length)return reply('还没有墙线。先导入户型图或手动画墙，再标定实际长度。',[],[['upload','从户型图新建'],['draw','手动画墙']]);
+    if(!Design.isMeasured(state))return reply('导出毫米制底图前，先告诉我图上一段墙的真实长度。核对后再说“导出 CAD”。',[],[['scale','核对图纸比例']]);
+    reply('图中点号与电路需求表一致，虚线表示开关控制。可以单独下载 DXF，也可以将它放进同一版交付包。',[],[['cad','查看 CAD 会审底图']]);
+    return Delivery.cad();
+  }
   if(preview&&!choiceFollow&&/^(?:继续|下一步|现在做到哪了|接下来做什么|然后呢)[。?？!！]*$/.test(command)){
     const op=preview.options[preview.index];
     const help=op?.warnings?.[0]||'可以指定要调整的房间或物件。';
@@ -903,7 +915,7 @@ const actions={
   'profile':editProfile,'history':historyDialog,'help':help,'recheck':async()=>{await checkEngine();help();},
   'snapshot':async()=>{await Projects.snapshot(state,'手动留存 · '+state.title);await historyDialog();},
   'site':()=>Delivery.open('tasks'),'auto-points':()=>submitGoal('按家具位置规划全屋电路'),
-  'deliver':()=>Delivery.open(),'budget':()=>Delivery.open('budget'),'materials':()=>Delivery.open('hard'),
+  'deliver':()=>Delivery.open(),'cad':()=>Delivery.cad(),'budget':()=>Delivery.open('budget'),'materials':()=>Delivery.open('hard'),
   'shopping':()=>Delivery.open('soft'),'electric-list':()=>Delivery.open('electric'),
   'backup':()=>Delivery.backup(),'cloud':shareDialog,'send-share':createShare,'cv':rerunCV,
   'scale':()=>startCalibration(true),'custom-scale':()=>startCalibration(false),

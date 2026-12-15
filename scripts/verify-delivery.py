@@ -8,7 +8,7 @@ import io
 import json
 from collections import Counter
 from decimal import Decimal, ROUND_HALF_UP
-from math import floor
+from math import cos, floor, hypot, radians, sin
 from pathlib import Path
 import re
 import struct
@@ -100,10 +100,93 @@ def check_points(plan, points):
         check(plain(row[9]) == name and plain(row[10]) == (p.get('note') or ''), error + ' 关联或备注有误')
 
 
+CAD = '图纸/会审底图.dxf'
+
+
+def check_cad(raw, plan):
+    """按间序自己的 DXF 输出顺序比对原始图元。外部软件编辑后需另行审图。"""
+    data = raw.decode('utf-8').replace('\r\n', '\n')
+    check(data.startswith('0\nSECTION\n2\nHEADER\n') and data.endswith('0\nENDSEC\n0\nEOF\n'),
+          'DXF 文件起止标记不完整')
+    header, boundary, entities = data.partition('0\nSECTION\n2\nENTITIES\n')
+    check(boundary and '\n9\n$ACADVER\n1\nAC1021\n' in header and
+          '\n9\n$INSUNITS\n70\n4\n' in header, 'DXF 缺少模型空间、版本或毫米单位')
+
+    # 只按组码读取图元，不依赖 CAD 软件或图层的显示状态。
+    stream = io.StringIO(entities)
+    layers = {}
+    item_shapes = []
+    current = {}
+    for key in stream:
+        value = stream.readline()
+        check(value and key.strip().isdigit(), 'DXF 组码不完整')
+        code = int(key)
+        value = value.rstrip('\n')
+        if code == 0:
+            if current:
+                layer = current[8][0]
+                layers.setdefault(layer, []).append(current)
+                if layer in ('I-FIXTURE', 'I-FURN', 'I-EQUIP'):
+                    item_shapes.append(current)
+            if value == 'ENDSEC':
+                break
+            current = {}
+        current.setdefault(code, []).append(value)
+    check(stream.read() == '0\nEOF\n', 'DXF 图元区未正常结束')
+
+    def near(a, b):
+        return abs(float(a) - b) < .0001
+
+    def at(entity, x, y, key=10):
+        return near(entity[key][0], x) and near(entity[key + 10][0], -y)
+
+    def outline(entity, points):
+        return (entity[0][0] == 'LWPOLYLINE' and entity[70][0] == '1' and
+                len(points) == len(entity[10]) == len(entity[20]) and
+                all(near(a, x) and near(b, -y) for a, b, (x, y) in zip(entity[10], entity[20], points)))
+
+    check(any(e[0][0] == 'LINE' and near(float(e[11][0]) - float(e[10][0]), 1000)
+              and near(e[21][0], float(e[20][0])) for e in layers.get('N-NOTE', [])), 'DXF 缺少 1000 mm 校核段')
+    rooms = [] if plan['design'].get('dirty') else plan['geometry']['rooms']
+    borders = layers.get('A-ROOM', [])
+    check(len(rooms) == len(borders) and all(outline(e, r['poly']) for e, r in zip(borders, rooms)),
+          'DXF 与方案房间边界不符')
+    check(len(item_shapes) == len(plan['furniture']), 'DXF 物件数量不符')
+    for e, item in zip(item_shapes, plan['furniture']):
+        angle = radians(item['rot'])
+        c, s = cos(angle), sin(angle)
+        w, d = item['w'] / 2, item['d'] / 2
+        points = [(item['cx'] + x*c - y*s, item['cy'] + x*s + y*c)
+                  for x, y in ((-w, -d), (w, -d), (w, d), (-w, d))]
+        check(outline(e, points), 'DXF 物件位置、尺寸或朝向不符')
+
+    points = plan['design']['points']
+    ids = {p['id']: p for p in points}
+    marks, codes = layers.get('E-POINT', []), layers.get('E-ID', [])
+    check(len(points) == len(marks) == len(codes), 'DXF 点位数量不符')
+    expected = []
+    for p, mark, label in zip(points, marks, codes):
+        x, y = p['x'], p['y']
+        check(mark[0][0] == 'CIRCLE' and label[0][0] == 'TEXT' and p['code'] == label[1][0] and
+              at(mark, x, y) and at(label, x, y, 11), 'DXF 点号或坐标与方案不符')
+        lamp = ids.get(p.get('controls'))
+        if p['kind'] == 'switch' and lamp and lamp['kind'] == 'light':
+            dx, dy = lamp['x'] - x, lamp['y'] - y
+            length = hypot(dx, dy)
+            if length < .00001:
+                continue
+            k = 125 / length if length > 250 else 0
+            expected.append((x + dx*k, y + dy*k, lamp['x'] - dx*k, lamp['y'] - dy*k))
+    lines = layers.get('E-CONTROL', [])
+    check(len(lines) == len(expected) and all(e[0][0] == 'LINE' and at(e, x, y) and at(e, u, v, 11)
+          for e, (x, y, u, v) in zip(lines, expected)), 'DXF 开关控制关系不符')
+
+
+
 def verify(file):
     with zipfile.ZipFile(file) as archive:
         members = archive.infolist()
-        check(len(members) <= 13 and sum(m.file_size for m in members) <= LIMIT, '超出标准交付包大小或条目限制')
+        check(len(members) <= 14 and sum(m.file_size for m in members) <= LIMIT, '超出标准交付包大小或条目限制')
         check(archive.testzip() is None, 'ZIP 文件校验失败')
         raw = archive.read('plan.json').decode('utf-8')
         plan = json.loads(raw)
@@ -119,8 +202,16 @@ def verify(file):
         expected = {'plan.json', '设计交底书.html'}
         expected.update(f'清单/{name}.csv' for name in sheets)
         expected.update(f'图纸/{name}.png' for name in pictures)
+        with_cad = CAD in archive.namelist()
+        if with_cad:
+            g = plan['geometry']
+            check(pictures and (g.get('source') == 'template' or g.get('calib') or design.get('knownScale')),
+                  '未标定的方案不应附带 DXF')
+            expected.add(CAD)
+            check_cad(archive.read(CAD), plan)
         check(len(members) == len(expected) and set(archive.namelist()) == expected, '条目缺失、重复或包含额外文件')
         report = archive.read('设计交底书.html').decode('utf-8')
+        check(('<b>随附 CAD 会审底图</b>' in report) == with_cad, '交底书与附带的 DXF 不符')
         check('<script' not in report.lower(), '交底书含脚本')
         images = re.findall(r'<img src="data:image/png;base64,([^"]+)" alt="([^"]+)">', report)
         check([n for _, n in images] == pictures, '交底书图层或顺序不符')
@@ -142,7 +233,8 @@ def verify(file):
                   plain(row[7]) == issue['result'] and html.escape(row[6]) in report, '整改记录与交底书不一致')
         check_points(plan, tables['电路需求'])
         total = check_price(tables['费用明细'], items, report)
-        return (f'{len(members)} 份文件，{len(images)} 张图，{len(items)} 件物件，'
+        cad_note = '含 DXF，' if with_cad else ''
+        return (f'{len(members)} 份文件，{len(images)} 张图，{cad_note}{len(items)} 件物件，'
                 f'{len(design["points"])} 处点位，{len(defects)} 条整改，'
                 f'{len(tables["费用明细"]) - 1} 条费用，共 ¥{total:,.2f}')
 
@@ -155,7 +247,7 @@ def main():
     for file in args.packages:
         try:
             print(f'通过　{file.name}　{verify(file)}')
-        except (OSError, ValueError, ArithmeticError, KeyError, AttributeError, TypeError, csv.Error,
+        except (OSError, ValueError, ArithmeticError, IndexError, KeyError, AttributeError, TypeError, csv.Error,
                 RuntimeError, zipfile.BadZipFile, struct.error, zlib.error) as e:
             print(f'失败　{file.name}　{e}', file=sys.stderr)
             failed = True

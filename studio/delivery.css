@@ -202,3 +202,30 @@
   #costRoom{max-width:120px}
   #deliveryContent .data-heading h3:has(+.flex+#costRoom){width:100%}
 }
+
+/* 独立的 CAD 会审底图不改变原有 PNG 和 ZIP 下载。 */
+.deliver-project .cad-link{margin-left:auto;font-size:13px;gap:3px}
+.cad-link i{width:15px;height:15px}
+.cad-dialog>p,.cad-dialog .caveat,.cad-dialog .dialog-foot{margin:0}
+.cad-dialog label.cad-package{display:flex;gap:10px;align-items:center;color:var(--ink);font-size:14px;cursor:pointer}
+.cad-package small{display:block;color:var(--sub);font-size:12px;line-height:1.65;margin-top:2px}
+.cad-package input[type=checkbox]{margin:0;cursor:pointer;flex:none}
+.cad-dialog .dialog-foot{border-top:1px solid var(--line);padding-top:15px}
+@media(max-width:470px){
+  .cad-dialog .dialog-foot .btn{font-size:13px;padding:0 11px}
+}
+.cad-meta{display:flex;align-items:center;gap:12px;color:var(--accent-dark)}
+.cad-meta b{padding:4px 9px;border-radius:6px;background:var(--tint);font-size:13px}
+.cad-layers{display:grid;gap:8px;padding:13px 15px;background:var(--weak);border-radius:11px;font-size:13px;color:var(--sub)}
+.cad-dialog .cad-layers p{display:flex;align-items:baseline;gap:9px;margin:0;line-height:1.65}
+.cad-layers b{font:600 13px/1.4 ui-monospace,monospace;color:var(--accent-dark)}
+@media(max-width:620px){
+  .deliver-project strong{max-width:60%;order:1}
+  .deliver-project .cad-link{font-size:12px;order:2}
+  .deliver-project>span{flex-basis:100%;order:3}
+  .deliver-project{row-gap:3px}
+}
+@media(max-height:475px){
+  .deliver-project{display:flex;justify-content:flex-end;padding:0 14px 4px}
+  .deliver-project strong,.deliver-project>span{display:none}
+}

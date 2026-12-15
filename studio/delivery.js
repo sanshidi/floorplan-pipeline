@@ -145,7 +145,8 @@ const Delivery=(()=>{
     const scroll=$('#deliveryContent')?.scrollTop||0;
     const b=D.budget(state);
     const content=({overview,power,electric:power,hard:finishes,soft:shopping,budget:costs,tasks})[tab](state,b);
-    dialog('交付中心',`<div class="deliver-project"><strong>${esc(state.title)}</strong> <span>${b.ready?fmt(D.totalArea(state))+' ㎡':'面积待核'} · ${D.usable(state).length} 个空间 · ${state.design.points.length} 处点位</span></div>
+    dialog('交付中心',`<div class="deliver-project"><strong>${esc(state.title)}</strong> <span>${b.ready?fmt(D.totalArea(state))+' ㎡':'面积待核'} · ${D.usable(state).length} 个空间 · ${state.design.points.length} 处点位</span>
+        <button type="button" class="textbtn cad-link" data-export="cad">CAD 会审底图 ${icon('arrow-up-right')}</button></div>
       <nav class="delivery-tabs" aria-label="交付内容">${Object.entries(tabs).map(([k,n])=>`<button data-delivery="${k}" class="${tab===k?'on':''}">${n}</button>`).join('')}</nav>
       <div id="deliveryContent">${(!b.ready||state.design.review)?'<div class="caveat">草稿待核对。缺少比例或有效房间边界时不计算地墙顶工程量。</div>':''}${content}</div>
       <div class="delivery-footer"><span>含项目需求和备注，不含原图与聊天历史。${caveat}</span>
@@ -232,7 +233,11 @@ const Delivery=(()=>{
         $('#deliveryContent .data-heading h3').textContent=(D.groups[group]||'已列项目')+'　¥'+price(lines.reduce((sum,l)=>sum+l.cost,0));
       }else if(task)refresh();
     });
-    all('[data-export]').forEach(b=>b.onclick=()=>b.dataset.export==='png'?exportPNG():bundle(b));
+    all('[data-export]').forEach(b=>b.onclick=()=>{
+      if(b.dataset.export==='cad')return cad(true);
+      if(b.dataset.export==='png')return exportPNG();
+      return bundle(b);
+    });
   }
 
   // CSV 给表格软件打开，文本首位为运算符时按纯文本处理。
@@ -250,6 +255,45 @@ const Delivery=(()=>{
       for(const key of ['underlay','chat','imageDataUrl','refDataUrl','thumbnailDataUrl'])delete copy[key];
     }
     return JSON.stringify(copy,null,2);
+  }
+  function cad(fromDelivery=false){
+    if(preview)return toast('请先采纳或放弃预览');
+    const s=JSON.parse(snap());
+    const isReady=Cad.ready(s);
+    const incomplete=Cad.needsReview(s);
+    const power=s.design.points.length,controls=s.design.points.filter(p=>p.kind==='switch'&&
+      s.design.points.some(l=>l.kind==='light'&&l.id===p.controls)).length;
+    dialog('CAD 会审底图',`<div class="dialog-content fields cad-dialog">
+      <div class="cad-meta"><b>DXF 2007</b><span>模型空间 · 1:1 · 毫米</span></div>
+      <p>供设计师和电气专业人员继续核图。导出墙和门窗、家具与设备的占地外框，点号可与交付清单对应。</p>
+      <p class="subtle">${s.furniture.length} 件物件　·　${power} 处点位　·　${controls} 组开关控制</p>
+      <div class="cad-layers">
+        <p><b>A</b> 墙与开口、房间名称。可打开房间边界和选材图层。</p>
+        <p><b>I</b> 家具、固定设施与设备。名称图层默认关闭。</p>
+        <p><b>E</b> 点位、编号与开关控制虚线。实际布线需另行设计。</p>
+      </div>
+      <p class="subtle">CAD 点位对应清单的 X、−Y，清单取整至毫米。可用图下方 1000 mm 标尺核对。DXF 含空间和物件名称，不含原图、聊天、报价与现场备注。</p>
+      <div class="caveat">${!isReady?'还没有标定实际长度的墙体，请返回画布确认墙线和比例。':(incomplete?'墙体、开口或房间待核对，图纸会标明草稿。':'')+'仅用于会审。施工前须现场复尺并另出专业图纸。'}</div>
+      ${isReady?`<label class="cad-package"><input type="checkbox" data-cad-zip aria-label="随交付包下载">
+        <span><b>随交付包下载</b><small>包内另含图纸、需求摘要、报价与现场备注</small></span></label>`:''}
+      <div class="dialog-foot"><button class="btn outline" data-return>${fromDelivery?'返回交付中心':'返回画布'}</button>
+        ${isReady?`<button class="btn primary" data-cad-download>${icon('download')}下载 DXF</button>`:''}</div>
+    </div>`);
+    $('[data-return]').onclick=()=>fromDelivery?refresh(true):closeDialog();
+    if(!isReady)return;
+    const together=$('[data-cad-zip]'),submit=$('[data-cad-download]');
+    together.onchange=()=>{submit.innerHTML=icon('download')+(together.checked?'下载含 CAD 的交付包':'下载 DXF');};
+    submit.onclick=async()=>{
+      if(together.checked){
+        together.disabled=true;
+        try{await bundle(submit,true);}finally{together.disabled=false;}
+        return;
+      }
+      try{
+        const blob=new Blob([Cad.file(s)],{type:'application/dxf'});
+        if(download(filename(s)+'-会审底图.dxf',blob,'floorplan.dxf'))toast('已生成 DXF 会审底图');
+      }catch(err){notifyError(err);}
+    };
   }
   function backup(){
     const blob=new Blob([planFile(JSON.parse(snap()),true)],{type:'application/json;charset=utf-8'});
@@ -304,7 +348,7 @@ const Delivery=(()=>{
     return {x:b.x-pad,y:b.y-pad,w:b.w+2*pad,h:b.h+2*pad};
   }
   function onePlan(layer){return png(prepare(state,layer,drawingBox()));}
-  function report(s,b,tables,images){
+  function report(s,b,tables,images,withCad=false){
     const date=new Date().toLocaleDateString('zh-CN');
     const title=esc(s.title);
     const page=(title,body)=>`<section><h2>${title}</h2>${body}</section>`;
@@ -318,6 +362,7 @@ const Delivery=(()=>{
       <p>${b.remaining==null?'尚未设定目标预算':'目标 '+D.money(s.design.target)+'，'+(b.remaining<0?'超出':'剩余')+' ¥'+price(Math.abs(b.remaining))}</p>
       <p>层高 ${s.design.height} mm，地面损耗 ${s.design.loss}%。${assumptions}</p>
       <p><small>可用浏览器打印为 PDF。导入附带的 plan.json 可继续编辑。包内含已采纳的需求摘要、价格与现场备注，不含原始图片和对话历史。</small></p>
+      ${withCad?'<p><b>随附 CAD 会审底图</b>　图纸/会审底图.dxf 为 1:1 毫米制。请核对 1000 mm 校核段，点位对应电路需求表的 X、−Y。虚线 E-CONTROL 表示开关控制，实际布线需另行设计。</p>':''}
       ${decisionNotes(s,true)}
       ${page('待确认事项',htmlTable(tables['待确认事项']))}
       ${images.map(([name,url])=>page(name,`<img src="${url}" alt="${name}">`)).join('')}
@@ -325,13 +370,16 @@ const Delivery=(()=>{
         htmlTable([['分组意向','点位编号','功率已填 / 总数','已填功率之和'],...groupRows(s)])):''}
       ${Object.entries(tables).filter(([name])=>name!=='待确认事项').map(([name,rows])=>page(name,htmlTable(rows))).join('')}</body></html>`;
   }
-  async function bundle(button){
-    if(exporting||preview)return;
+  async function bundle(button,withCad=false){
+    if(exporting)return toast('正在生成交付包，请稍候');
+    if(preview)return toast('请先采纳或放弃预览');
+    const original=button.innerHTML;
     exporting=true;
     button.disabled=true;button.textContent='正在整理图纸…';
     try{
       const s=JSON.parse(snap()),b=D.budget(s),tables=reports(s,b);
       const files=[{name:'plan.json',data:planFile(s,false)}];
+      if(withCad)files.push({name:'图纸/会审底图.dxf',data:Cad.file(s)});
       for(const [name,rows] of Object.entries(tables))files.push({name:'清单/'+name+'.csv',data:csv(rows)});
       const box=drawingBox();
       const plans=s.geometry.walls.length?['layout','electric','hard','soft'].map(layer=>[layerNames[layer],prepare(s,layer,box)]):[];
@@ -342,12 +390,12 @@ const Delivery=(()=>{
         images.push([name,await imageData(blob)]);
         files.push({name:'图纸/'+name+'.png',data:blob});
       }
-      files.push({name:'设计交底书.html',data:report(s,b,tables,images)});
+      files.push({name:'设计交底书.html',data:report(s,b,tables,images,withCad)});
       const archive=await ZipStore.build(files);
-      if(download(filename(s)+'-设计交付包.zip',archive))toast('交付包已生成，含 '+files.length+' 份文件');
+      if(download(filename(s)+(withCad?'-设计交付包-含CAD.zip':'-设计交付包.zip'),archive))toast('交付包已生成，含 '+files.length+' 份文件');
     }catch(e){console.error(e);toast('交付包生成失败，可先保存可编辑副本');}
-    finally{exporting=false;button.disabled=false;button.innerHTML=icon('download')+'下载交付包';}
+    finally{exporting=false;button.disabled=false;button.innerHTML=original;}
   }
-  return {open,backup,onePlan,reports,groupRows,csv,report,planFile};
+  return {open,backup,cad,onePlan,reports,groupRows,csv,report,planFile};
 })();
 function renderPlanPngBlob(){return Delivery.onePlan(currentLayer);}

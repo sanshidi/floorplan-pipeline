@@ -170,6 +170,16 @@ const Intent = (() => {
       unknownRoom:!named&&aliases.some(re=>re.test(t))&&!/改成|改为|做成|变成|设计成|需要|想要/.test(t),
       noElectric,noFurniture:noFurniture||excludeFurniture,noFinish,excludeFurniture};
   }
+  // 在“导出”进入普通交付流程之前，先区分 CAD 的方向、格式和否定表达。
+  function cadRequest(text){
+    const t=text.normalize('NFKC').replace(/\s/g,'').toUpperCase();
+    if(!/(?:CAD|DXF|DWG|会审底图|给(?:设计师|电工|施工方).{0,5}底图)/.test(t))return null;
+    if(/(?:不要|不用|不想|不需要|无需|取消|别|不)(?:再|先|给我|帮我|去|急着|要){0,3}(?:导出|下载|生成|导入|上传|出图|出CAD|CAD|DXF|DWG|会审底图)|(?:CAD|DXF|DWG|底图)(?:先)?(?:别了|算了|不要了|不要|不用了)$/.test(t))return 'skip';
+    if(/(?:导入|上传|读入|读取|识别|加载|打开文件|打开(?:CAD|DXF|DWG)(?:文件|图纸))/.test(t))return 'import';
+    if(/DWG/.test(t))return 'dwg';
+    if(/导出|下载|生成|会审底图|给我|给(?:设计师|电工|施工方).{0,5}底图|出(?:一份|一张|个|CAD|DXF)|^(?:CAD|DXF)(?:图|底图|文件)?[。!?]*$/.test(t))return 'export';
+    return null;
+  }
   // 预览期间的追问可以引用与当前画布不同的分支。注明分支和直接采纳是两种操作。
   function followUp(text){
     const t=text.normalize('NFKC').replace(/\s/g,'').toUpperCase();
@@ -187,5 +197,5 @@ const Intent = (() => {
       return {type:'edit',index:idx(branch[1]),text:branch[2]};
     return null;
   }
-  return {parse,findRoom,names,followUp,deviceRoom};
+  return {parse,findRoom,names,followUp,deviceRoom,cadRequest};
 })();

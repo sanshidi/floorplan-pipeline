@@ -174,6 +174,31 @@ const Design = (() => {
     if (![x,(x+u)/2,u].every(a=>[y,(y+v)/2,v].every(b=>inside(a,b)))) return false;
     return !r.poly.some(([a,b])=>a>x&&a<u&&b>y&&b<v);
   }
+  // 平面图、导出图及 DXF 共用标签避让。优先保持原锚点，必要时再搜索房间内部。
+  function labelPosition(r,{original,size,half,inset,points,radius,used,furnishings,penalty}){
+    const [x0,y0,x1,y1]=bounds(r.poly);
+    let best;
+    const test=(x,y)=>{
+      const rect=[x-half,y-size*.9,x+half,y+inset];
+      if(!fits(r,rect))return;
+      const hit=points.some(p=>overlap(rect,[p.x-radius,p.y-radius,p.x+radius,p.y+radius],30));
+      const collides=used.some(b=>overlap(rect,b,size*.35));
+      const onItem=furnishings.some(b=>overlap(rect,b));
+      const score=Math.hypot(x-original[0],y-original[1])+(hit?1e6:0)+(collides?1e5:0)+(onItem?620:0)+(penalty?penalty(rect):0);
+      if(!best||score<best.score)best={x,y,rect,score};
+    };
+    test(...original);
+    if(!best||best.score>0){
+      const xs=[],ys=[];
+      for(let i=1;i<8;i++){xs.push(x0+(x1-x0)*i/8);ys.push(y0+(y1-y0)*i/8);}
+      if(points.length){
+        xs.push(x0+half+28,x1-half-28,original[0]);
+        ys.push(y0+size*.9+28,y1-inset-28,original[1]);
+      }
+      for(const x of xs)for(const y of ys)test(x,y);
+    }
+    return best;
+  }
   // 家具按实际朝向做投影，允许地毯与家具、台面与嵌入件叠放。
   function underCounter(f,host){
     if(f.type!=='dishwasher'||host?.type!=='counter'||f.counterId!==host.id||host.rot%90||
@@ -370,5 +395,5 @@ const Design = (() => {
     return {last,changed:!!last&&last.stamp!==sig.handover,b,tasks,actions:actions.slice(0,3)};
   }
   return {init,clone,amount,money,kinds,themes,ceilings,rates,appliances,groups,checklist,budget,roomBudget,majorCosts,issues,
-    defectStates,defectLabel,outstanding,saveDefect,rect,overlap,canCover,underCounter,collides,spaceConflicts,wallMounts,linkChanged,obstructsSlide,approaches,clearances,fits,roomAt,roomName,usable,totalArea,perimeter,bounds,isMeasured,isWet,point,signatures,complete,checkIn,recordDecision};
+    defectStates,defectLabel,outstanding,saveDefect,rect,overlap,canCover,underCounter,collides,spaceConflicts,wallMounts,linkChanged,obstructsSlide,approaches,clearances,fits,labelPosition,roomAt,roomName,usable,totalArea,perimeter,bounds,isMeasured,isWet,point,signatures,complete,checkIn,recordDecision};
 })();

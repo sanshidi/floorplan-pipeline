@@ -12,14 +12,14 @@ function studio(extra={}) {
     TEMPLATE_BOUNDS:{x:-1850,y:-1750,w:15600,h:14100}, ...extra
   });
   for(const name of ['wall-workbench','studio/catalog','studio/trace','studio/annotations','studio/design','studio/circulation','studio/intent',
-    'studio/brief','studio/equipment','studio/planner','studio/projects','studio/site','studio/delivery','studio/compare']){
+    'studio/brief','studio/equipment','studio/planner','studio/projects','studio/site','studio/cad','studio/delivery','studio/compare']){
     const filename=resolve(__dirname,'..',name+'.js');
     vm.runInContext(readFileSync(filename,'utf8'),ctx,{filename});
   }
   ctx.area=ctx.WallWorkbench.polyAreaM2;
-  return vm.runInContext('({WallWorkbench,Trace,Annotations,Design,Circulation,Intent,Brief,Planner,Projects,Site,Delivery,Compare,defaultState})',ctx);
+  return vm.runInContext('({WallWorkbench,Trace,Annotations,Design,Circulation,Intent,Brief,Planner,Projects,Site,Cad,Delivery,Compare,defaultState})',ctx);
 }
-const {WallWorkbench:W,Trace,Annotations,Design:D,Circulation,Intent,Brief,Planner,Projects,Site,Delivery,Compare,defaultState}=studio();
+const {WallWorkbench:W,Trace,Annotations,Design:D,Circulation,Intent,Brief,Planner,Projects,Site,Cad,Delivery,Compare,defaultState}=studio();
 const sample=()=>D.init(defaultState());
 const simple=v=>JSON.parse(JSON.stringify(v));
 const propose=(s,t,focus)=>Planner.proposals(s,Intent.parse(s,t,focus));
@@ -870,4 +870,122 @@ test('全流程口语能在离线模式生成候选，保留只做电路或不�
   assert.equal(first(s,'从设计到落地，先不做电路').design.points.length,0);
   assert.equal(Intent.parse(s,'导出方案').intent,'deliver');
   assert.equal(Intent.parse(s,'方案交底').intent,'deliver');
+});
+
+// 独立按 DXF 组码读回，防止只验证导出函数内部的数组。
+function cadEntities(raw){
+  const tokens=raw.replace(/\r\n$/,'').split('\r\n');
+  assert.equal(tokens.length%2,0);
+  const rows=[];
+  let active=false,entity=null;
+  for(let i=0;i<tokens.length;i+=2){
+    const key=Number(tokens[i]),v=tokens[i+1];
+    assert.ok(Number.isInteger(key));
+    if(!active){if(key===2&&v==='ENTITIES')active=true;continue;}
+    if(!key){
+      if(v==='ENDSEC')break;
+      entity={type:v,values:{}};
+      rows.push(entity);
+    }else (entity.values[key]??=[]).push(v);
+  }
+  return rows.map(row=>({...row,layer:row.values[8][0],read:key=>row.values[key]?.[0]}));
+}
+
+test('DXF 会审底图从同一份方案输出毫米制位置、开门弧线、点号与开关控制',()=>{
+  const s=first(sample(),'一家三口，预算15万，喜欢原木，客厅要双人办公');
+  const before=JSON.stringify(s);
+  const file=Cad.file(s);
+  assert.match(file,/\$ACADVER\r\n1\r\nAC1021/);
+  assert.match(file,/\$INSUNITS\r\n70\r\n4/);
+  assert.ok(file.endsWith('0\r\nEOF\r\n'));
+  assert.equal(JSON.stringify(s),before);
+  const entities=cadEntities(file);
+  const layer=k=>entities.filter(e=>e.layer===k);
+  const controls=layer('E-CONTROL');
+  assert.equal(layer('E-ID').length,40);
+  assert.equal(layer('E-POINT').length,40);
+  assert.equal(controls.length,11);
+  assert.equal(layer('A-ROOM').length,s.geometry.rooms.length);
+  assert.equal(entities.filter(e=>e.type==='ARC').length,s.geometry.openings.doors.length);
+  assert.equal(layer('A-WINDOW').filter(e=>e.type==='LWPOLYLINE').length,s.geometry.openings.wins.length);
+  assert.equal(layer('I-FIXTURE').length+layer('I-EQUIP').length+layer('I-FURN').length,49);
+  const ids=new Map(s.design.points.map(p=>[p.id,p]));
+  for(const [i,pt] of s.design.points.entries()){
+    const t=layer('E-ID')[i],c=layer('E-POINT')[i];
+    assert.equal(t.read(1),pt.code);
+    for(const e of [t,c])assert.deepEqual([+e.read(10),+e.read(20)],[pt.x,-pt.y]);
+    if(pt.kind!=='switch')continue;
+    const line=controls.shift(),light=ids.get(pt.controls);
+    assert.equal(light.kind,'light');
+    const a=Math.hypot(+line.read(10)-pt.x,+line.read(20)+pt.y);
+    const b=Math.hypot(+line.read(11)-light.x,+line.read(21)+light.y);
+    assert.ok(Math.abs(a-125)<.001&&Math.abs(b-125)<.001);
+  }
+  assert.ok(layer('N-NOTE').some(e=>e.type==='LINE'&&+e.read(11)-e.read(10)===1000));
+});
+
+test('DXF 保留斜墙与家具角度，不把房间名盖在同坐标灯位上',()=>{
+  const s=sample(),r=room(s,'master');
+  const [x,y]=r.at;
+  const point=D.point(s,'light',x,y);
+  s.design.points.push(point);
+  s.furniture=[{...s.furniture[0],w:1800,d:2000,rot:37}];
+  s.geometry.walls.push([100,100,1600,2300,'n',180]);
+  const entities=cadEntities(Cad.file(s));
+  const label=entities.find(e=>e.layer==='A-ROOM-NAME'&&e.read(1)===D.roomName(s,r));
+  assert.ok(Math.hypot(label.read(10)-x,+label.read(20)+y)>200);
+  const f=entities.find(e=>e.layer==='I-FURN');
+  const width=+f.values[10][1]-f.read(10),height=+f.values[20][1]-f.read(20);
+  assert.ok(Math.abs(Math.hypot(width,height)-1800)<.001);
+  assert.ok(Math.abs(Math.atan2(height,width)*180/Math.PI+37)<.001);
+  const wall=entities.filter(e=>e.layer==='A-WALL').at(-1);
+  assert.ok(Math.abs(wall.values[10][1]-wall.read(10)-1500)<.001);
+  assert.ok(Math.abs(wall.values[20][1]-wall.read(20)+2200)<.001);
+});
+
+test('DXF 不将聊天、价格、现场记录或名称中的换行导出为额外图元，未标定时提示补尺寸',()=>{
+  const s=sample(),f=s.furniture[0];
+  s.design.brief='用户的设计原话';
+  s.design.tasks.survey={note:'现场复尺隐私信息'};
+  s.design.prices['item-'+f.id]=7654321;
+  s.title='特殊的项目名';
+  f.spec='规格备注不外发';
+  f.name='双人床\r\n0\r\nEOF\r\n标签';
+  const file=Cad.file(s);
+  assert.doesNotMatch(file,/设计原话|现场复尺隐私信息|7654321|特殊的项目名|规格备注不外发/);
+  assert.equal(file.match(/\r\n0\r\nEOF\r\n/g).length,1);
+  assert.ok(cadEntities(file).some(e=>e.read(1)==='双人床 0 EOF 标签'));
+  s.geometry.source='ai-draft';
+  s.geometry.calib=null;
+  s.design.knownScale=false;
+  assert.equal(Cad.ready(s),false);
+  assert.throws(()=>Cad.file(s),/标定/);
+  s.design.knownScale=true;s.design.dirty=true;
+  assert.match(Cad.file(s),/草稿待核/);
+  assert.ok(!cadEntities(Cad.file(s)).some(e=>e.layer==='A-ROOM'));
+});
+
+test('CAD 对话区分导出、取消、读入和格式说明，普通设计或交付仍走原路径',()=>{
+  for(const t of ['导出 CAD','下载 dxf','给我一张会审底图','给电工一张底图','ＣＡＤ','我要一份 DXF，给我下载'])assert.equal(Intent.cadRequest(t),'export',t);
+  for(const t of ['导入 CAD','能读取 DWG 吗？','DXF 可以上传吗','打开CAD图纸'])assert.equal(Intent.cadRequest(t),'import',t);
+  for(const t of ['不导出 CAD','先不要导出 DXF','CAD 不用下载','别给我导出 CAD','取消导出 CAD'])assert.equal(Intent.cadRequest(t),'skip',t);
+  assert.equal(Intent.cadRequest('能导出 DWG 吗？'),'dwg');
+  for(const t of ['导出方案','CAD 里标的客厅想加网口','看看电路需求','主卧放个书架'])assert.equal(Intent.cadRequest(t),null,t);
+});
+
+test('交底书随选项注明 CAD 附件，已标定的待核墙体和推测开口在底图显式标记',()=>{
+  const {Delivery:delivery}=studio({esc:String,fmt:String});
+  const s=sample(),b=D.budget(s),tables=delivery.reports(s,b);
+  const plain=delivery.report(s,b,tables,[]);
+  const combined=delivery.report(s,b,tables,[],true);
+  assert.ok(!plain.includes('会审底图.dxf'));
+  assert.ok(combined.includes('图纸/会审底图.dxf')&&combined.includes('E-CONTROL'));
+  assert.equal(Cad.needsReview(s),false);
+  s.demolished=['w0'];
+  assert.equal(Cad.needsReview(s),true);
+  assert.match(Cad.file(s),/草稿待核/);
+  s.demolished=[];
+  s.geometry.openings.doors[0]._heuristic=true;
+  assert.equal(Cad.needsReview(s),true);
+  assert.ok(cadEntities(Cad.file(s)).some(e=>e.type==='ARC'&&e.layer==='A-REVIEW'));
 });
