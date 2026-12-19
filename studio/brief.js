@@ -2,11 +2,11 @@
 const Brief=(()=>{
   const D=Design;
   const special=['office','dualOffice','reading','family','storage','accessible','sleep','dining','add','finish'];
-  const restricted=['capacity','safety','estimate','check','deliver','undo','redo','remove','rotate','move','lock','unlock','locked','preserve','relink'];
+  const restricted=['powerQuery','pointData','capacity','safety','estimate','check','deliver','undo','redo','remove','rotate','move','lock','unlock','locked','reuse','quote','preserve','relink'];
   const whole=/全屋|整屋|整套|一整套|一套完整|全套|从头|帮我装修|一体化|整体方案|装修方案|自动设计|从零|一站式/;
   const full=/全屋(设计|方案|布置)|整套|完整(的)?(方案|设计)|装修方案|全套|整体(设计|方案)|自动设计|一站式/;
   function split(s,q){
-    if(restricted.includes(q.intent)||q.unknownRoom||q.ambiguous?.length)return null;
+    if(q.counter||restricted.includes(q.intent)||q.unknownRoom||q.ambiguous?.length)return null;
     const t=q.command??q.text,clauses=t.split(/[。!?！？\n，,；;]|另外|同时|然后|(?:和|以及|、)(?=厨房|餐厅|客厅|主卧|次卧|洗衣阳台|休闲阳台|卫生间|书房)/).map(x=>x.trim()).filter(Boolean);
     const local=[];
     const localTrial=/试排/.test(t)&&special.includes(q.intent)&&!whole.test(t)&&!full.test(t);
@@ -25,6 +25,7 @@ const Brief=(()=>{
     let scope=null;
     for(const clause of clauses){
       const part=Intent.parse(s,clause,home&&!Intent.findRoom(s,clause)?null:focus);
+      if(part.countError)return {ask:part.countError,readOnly:true};
       if(part.unknownRoom)return {ask:'还没有确认“'+clause+'”对应的房间。请先在图上核对空间名称。'};
       if(part.ambiguous?.length)return {ask:'“'+clause+'”对应多个空间，请先选择。',ambiguous:part.ambiguous};
       if(part.intent==='electrical'&&part.room&&!home)scope=part.room;
@@ -35,7 +36,7 @@ const Brief=(()=>{
       if(D.kinds[part.intent]&&(q.noElectric||(!part.room&&!part.global&&!focus)))continue;
       if(part.intent==='finish'&&keepFinish)continue;
       const a={...part,people:'',target:0,theme:null,noElectric:q.noElectric||electricity||home,
-        noFurniture:q.noFurniture,protect:q.protect};
+        noFurniture:q.noFurniture,protect:q.protect,cabinet:q.cabinet};
       const list=a.device?a.devices.map(device=>{
         const intent=device.reserve?'appliance':'add';
         const room=Intent.findRoom(s,clause)||q.selection?a.room:Intent.deviceRoom(s,device.type)||a.room;
@@ -164,7 +165,7 @@ const Brief=(()=>{
   // 图纸待核对时，分几次说出的要求在同一份草稿内累积。修改不直接应用到原图。
   function collect(previous='',input=''){
     const text=input.trim().replace(/^[，,。；;\s]+|[，,。；;\s]+$/g,'');
-    if(!text||/^(?:继续|下一步|现在做到哪了|接下来做什么|然后呢|好的|确认|没问题)[?？!！]*$/.test(text))return previous;
+    if(!text||Intent.progress(text)||/^(?:好的|确认|没问题)[?？!！]*$/.test(text))return previous;
     if(!previous)return text;
     const clean=t=>t.replace(/\s+/g,'');
     if(clean(previous)===clean(text)||previous.split(/[，,。；;\n]/).some(c=>clean(c)===clean(text)))return previous;
@@ -261,6 +262,28 @@ const Brief=(()=>{
     const fits=!!desk&&desk.w>=1700&&count>=2;
     return {desk,count,fits};
   }
+  // 只计采购表里真实存在的物件，软装补录费、地墙顶和需求点位均不算作家具。
+  function purchase(s,b=D.budget(s),group='',filter=''){
+    const items=b.lines.filter(l=>l.id.startsWith('item-')&&(!group||l.group===group));
+    const pending=items.filter(l=>l.status==='待选购');
+    const reused=items.filter(l=>l.status==='利旧');
+    const ordered=items.length-pending.length-reused.length;
+    const total=list=>D.amount(list.reduce((sum,l)=>sum+l.cost,0));
+    const cost=total(items),kept=total(reused),unpriced=items.filter(D.needsQuote);
+    const amount=n=>'¥'+n.toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
+    const category=group==='hard'?'固定厨卫':D.groups[group]||'家具与设备';
+    const label=[group||!filter?category:'',filter].filter(Boolean).join(' · ');
+    const visible=filter==='待核价'?unpriced:filter?items.filter(l=>l.status===filter):items;
+    const value=items.length+' 件 · '+amount(cost);
+    const visibleValue=visible===items?value:visible.length+' 件 · '+amount(total(visible));
+    const top=[...pending].sort((a,b)=>b.cost-a.cost)[0];
+    const note=['待选购 '+pending.length+' 件',reused.length?'利旧 '+reused.length+' 件，列入 '+amount(kept):'',
+      ordered?'其他状态 '+ordered+' 件':''].filter(Boolean).join('，')+'。'+
+      (unpriced.length?unpriced.length+' 件未标为利旧的物件单价为零，请先核对'+unpriced[0].room+'的'+unpriced[0].name+'。':
+        top?'可先核对'+top.room+'的'+top.name+'，已列 '+amount(top.cost)+'。':'')+
+      (reused.length&&kept?'利旧费用仍在估算内，请核实实际报价。':'搬运和安装另核。');
+    return {items,pending,reused,unpriced,top,cost,kept,value,note,category,label,visible,visibleValue};
+  }
   // 根据当前图纸提供能复核的事实。方位、价格与数量始终取自这一版，不沿用生成时的判断。
   function review(s){
     const {design:d}=s,rows=[],home=D.living(s),cost=D.budget(s);
@@ -297,9 +320,11 @@ const Brief=(()=>{
         const tied=d.points.filter(p=>p.itemId===desk.id&&['outlet','network'].includes(p.kind));
         const items=tied.filter(p=>!D.linkChanged(s,p));
         const outlets=items.filter(p=>p.kind==='outlet').length,net=items.length-outlets;
+        const network=net===0?'未找到与书桌位置一致的网口。':
+          net===1?'按双人共用一个网口初估，需核对设备接口。':'可分别接入两台设备，需核对接口和实际网络条件。';
         add('workPower','工位用电',outlets+' 个插座 · '+net+' 个网口',
           (items.length?'关联 '+items.map(p=>p.code).join('、')+'。':'')+
-          (items.length<tied.length?'另有点位需跟随书桌重新定位。':'')+'按双人共用一个网口初估，需核对设备接口。',
+          (items.length<tied.length?'另有点位需跟随书桌重新定位。':'')+network,
           outlets<2||net<1||items.length<tied.length,[target(desk,'electric','查看关联点位')]);
       }
     }
@@ -310,21 +335,33 @@ const Brief=(()=>{
       add('finish','风格方向',theme.name,theme.label+'。'+(rooms.length?'干区 '+walls.length+' / '+rooms.length+' 个空间采用该墙面，需核对色差。':'请核对实际材料。'),
         false,[{layer:'hard',label:'查看地墙顶'}]);
     }
-    if(d.points.length||/电路|点位|用电/.test(text)&&!Intent.parse(s,text).noElectric){
-      const controls=d.points.filter(p=>p.kind==='switch'&&d.points.some(l=>l.kind==='light'&&l.id===p.controls)).length;
+    const kitchens=D.kitchenNeeds(s);
+    if(d.points.length||kitchens.some(k=>k.goal)||/电路|点位|用电/.test(text)&&!Intent.parse(s,text).noElectric){
+      const {count:controls,missing:ungrouped,unassigned,crossed}=D.controls(s);
+      const controlNote=[ungrouped?ungrouped+' 个开关没指定灯位':'',unassigned.length?unassigned.length+' 个灯位需确认控制方式':'',crossed.length?crossed.length+' 组跨空间控制需核对':''].filter(Boolean).join('，');
       const moved=d.points.filter(p=>D.linkChanged(s,p)).length;
       const missing=d.points.filter(p=>p.height==null).length;
+      const kitchenNote=kitchens.map(k=>k.note).join('');
+      const links=kitchens.filter(k=>k.attention).map(k=>({layer:'point-list',roomId:k.room.id,filter:'outlet',label:'核对'+k.name+'台面用电'}));
       add('electric','全屋用电',d.points.length+' 处点位 · '+controls+' 组开关控制',
-        (moved?moved+' 处关联位置已变化。':'')+(missing?missing+' 处高度待定。':'')+'回路、负荷和安装条件需由电气专业人员复核。',
-        !d.points.length||moved>0||missing>0,[{layer:'electric',label:'查看电路需求'}]);
+        (moved?moved+' 处关联位置已变化。':'')+(missing?missing+' 处高度待定。':'')+(controlNote?controlNote+'。':'')+kitchenNote+'回路、负荷和安装条件需由电气专业人员复核。',
+        !d.points.length||moved>0||missing>0||!!controlNote||!!links.length,[{layer:'electric',label:'查看电路需求'},{layer:'point-list',label:'按房间核对点位'},...links]);
+    }
+    const soft=purchase(s,cost,'soft');
+    if(soft.items.length){
+      const targets=[{layer:'soft',label:'查看软装布置'},{layer:'shopping',group:'soft',label:'打开采购清单'}];
+      if(soft.top)targets.push({layer:'soft',kind:'furn',id:soft.top.id.slice(5),label:soft.top.room+soft.top.name});
+      add('soft','软装物件',soft.value,soft.note,!!soft.unpriced.length,targets);
     }
     const {limits}=Intent.limitParts(s,text);
     if(limits.length)rows.push(...limitRows(s,limits,cost));
-    const delta=cost.remaining;
+    const delta=cost.remaining,unpriced=cost.lines.filter(D.needsQuote);
+    const quoteNote=unpriced.length?unpriced.length+' 件未标为利旧的物件单价为零，请查采购清单。':'';
+    const quoteTarget=unpriced.length?[{layer:'shopping',filter:'待核价',label:'查看零元物件'}]:[];
     add('budget',d.target?'预算 '+D.money(d.target):'费用估算','已列 '+money(cost.total),
-      (delta==null?'':(delta<0?'超出 ':'距上限还有 ')+money(Math.abs(delta))+'。')+'施工人工、拆改和运费等仍需单独询价。',
-      delta<0,[{layer:'budget',label:'费用明细'}]);
+      (delta==null?'':(delta<0?'超出 ':'距上限还有 ')+money(Math.abs(delta))+'。')+quoteNote+'施工人工、拆改和运费等仍需单独询价。',
+      delta<0||!!unpriced.length,[...quoteTarget,{layer:'budget',label:'费用明细'}]);
     return {text,rows};
   }
-  return {split,compose,distinct,collect,remember,priceClause,editProfile,forDrawing,limitRows,workstation,review};
+  return {split,compose,distinct,collect,remember,priceClause,editProfile,forDrawing,limitRows,workstation,purchase,review};
 })();

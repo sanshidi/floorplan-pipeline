@@ -75,6 +75,27 @@ def check_price(rows, items, report):
     return total
 
 
+def check_overrides(plan, costs, items):
+    """费用顺序与 Design.roomBudget 相同。按对象 ID 查价，避免同名家具互相抵消。"""
+    design = plan['design']
+    rates = design['prices']
+    sources = [('point-' + point['id'], None) for point in design['points']]
+    sources += [('item-' + item['id'], Decimal(row[6])) for item, row in zip(plan['furniture'], items)]
+    sources += [('extra-' + line['id'], Decimal(str(line['price']))) for line in design.get('extras', [])]
+    first = len(costs) - 1 - len(sources)
+    check(first >= 0, '费用明细缺少点位、物件或补录费用')
+    for i, (key, fallback) in enumerate(sources, first):
+        row = costs[i]
+        label = f'费用明细第 {i + 2} 行'
+        manual = key in rates or key.startswith('extra-')
+        check(row[8] == ('手填' if manual else '参考'), label + ' 的价格来源与方案不符')
+        value = Decimal(str(rates[key])) if key in rates else fallback
+        if value is not None:
+            check(Decimal(row[5]) == value, label + ' 的单价与方案不符')
+        if key.startswith('item-'):
+            check(fallback == value, label + ' 的物件单价与采购表不符')
+
+
 def check_points(plan, points):
     data = plan['design']['points']
     check(len(data) == len(points), '方案和点位清单行数不符')
@@ -191,9 +212,9 @@ def verify(file):
         raw = archive.read('plan.json').decode('utf-8')
         plan = json.loads(raw)
         design = plan['design']
-        private = {'underlay', 'imageDataUrl', 'refDataUrl', 'thumbnailDataUrl', 'chat'}
+        private = {'underlay', 'imageDataUrl', 'refDataUrl', 'thumbnailDataUrl', 'chat', 'draft'}
         check(not private.intersection(plan) and not {'lastGoal', 'pending'}.intersection(design)
-              and 'data:image/' not in raw, '交付副本含底图或未采纳的对话字段')
+              and 'data:image/' not in raw, '交付副本含底图、预览草稿或未采纳的对话字段')
         defects = design.get('defects', [])
         sheets = dict(SHEETS)
         if defects:
@@ -233,6 +254,7 @@ def verify(file):
                   plain(row[7]) == issue['result'] and html.escape(row[6]) in report, '整改记录与交底书不一致')
         check_points(plan, tables['电路需求'])
         total = check_price(tables['费用明细'], items, report)
+        check_overrides(plan, tables['费用明细'], items)
         cad_note = '含 DXF，' if with_cad else ''
         return (f'{len(members)} 份文件，{len(images)} 张图，{cad_note}{len(items)} 件物件，'
                 f'{len(design["points"])} 处点位，{len(defects)} 条整改，'

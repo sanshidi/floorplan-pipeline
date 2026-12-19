@@ -73,7 +73,7 @@
 #fab [data-icon]{width:16px;height:16px}
 #fab .icon-btn{width:31px;height:31px}
 #fab [data-action=remove]:hover{color:var(--danger)}
-#dropNotice{position:absolute;inset:20px;border:2px dashed var(--accent);background:#eaf6efed;display:grid;place-items:center;border-radius:22px;color:var(--accent);font-size:22px;font-weight:600;z-index:50;pointer-events:none}
+#dropNotice{position:absolute;inset:20px;padding:16px;text-align:center;text-wrap:balance;border:2px dashed var(--accent);background:#eaf6efed;display:grid;place-items:center;border-radius:22px;color:var(--accent);font-size:22px;font-weight:600;z-index:50;pointer-events:none}
 #tray{position:absolute;top:76px;left:82px;z-index:10;max-height:calc(100% - 94px);width:min(312px,calc(100% - 102px));display:flex;flex-direction:column;overflow:hidden;box-shadow:var(--pop);border-radius:16px}
 .tray-head{padding:9px 10px 9px 16px;justify-content:space-between;border-bottom:1px solid var(--line);font-size:15px}
 .tray-body{padding:14px;overflow:auto;scrollbar-width:thin;overscroll-behavior:contain}

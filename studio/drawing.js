@@ -49,7 +49,8 @@ function pointSymbols(s,scale,interactive){
     return `<path d="M${p.x} ${p.y}L${l.x} ${l.y}" fill="none" stroke="#157a68" stroke-width="${radius*.12}" stroke-dasharray="${radius*.45} ${radius*.36}" pointer-events="none"/>`;
   }).join('');
   return links+pts.map(p=>{
-    const spec=Design.kinds[p.kind],selected=interactive&&ui.sel?.kind==='point'&&ui.sel.id===p.id;
+    const focus=interactive&&(preview?.override||preview?.options[preview.index]?.focus||ui.sel);
+    const spec=Design.kinds[p.kind],selected=focus?.kind==='point'&&(focus.id===p.id||focus.link===p.id||focus.ids?.includes(p.id));
     return `<g data-pt="${esc(p.id)}" transform="translate(${p.x} ${p.y})">
       <title>${esc(p.code+' · '+spec.name+' · '+p.group+(p.note?' · '+p.note:''))}</title>
       ${selected?`<circle r="${radius*1.32}" fill="none" stroke="#062f23" stroke-width="${radius*.12}"/>`:''}
@@ -161,8 +162,9 @@ function renderPanel(){
   const fab=$('#fab'),tag=$('#selectionTag');
   const small=(act,sym,title)=>`<button class="icon-btn" data-action="${act}" title="${title}" aria-label="${title}">${icon(sym)}</button>`;
   const focus=preview?.override||preview?.options[preview.index]?.focus;
-  const target=focus?.kind==='furn'?getF(focus.id)?.name:focus?.kind==='room'?state.rooms[focus.id]?.name:null;
-  $('#scope span').textContent=target||(room?Design.roomName(state,room):'全屋');
+  const target=focus?.kind==='point'?(focus.ids?.length>1?focus.ids.length+' 处点位':state.design.points.find(p=>p.id===focus.id)?.code):
+    focus?.kind==='furn'?getF(focus.id)?.name:focus?.kind==='room'?state.rooms[focus.id]?.name:null;
+  $('#scope span').textContent=target||(sel?.kind==='point'?label:room?Design.roomName(state,room):'全屋');
   tag.innerHTML=sel&&!preview?`<span>${icon('mouse-pointer-2')}${esc(label)}${small('deselect','x','取消选中')}</span>`:'';
   if(!sel||preview||!label){
     fab.innerHTML='';
@@ -180,13 +182,19 @@ function renderProperties(){
   const el=$('#panel'), {kind,id}=ui.sel;
   const line=Design.budget(state).lines.find(l=>l.id===`${kind==='point'?'point':'item'}-${id}`);
   const field=(key,title,value,type='text',attrs='')=>`<label>${title}<input data-prop="${key}" type="${type}" value="${esc(value)}" ${attrs}></label>`;
-  const price=line?field('rate','参考单价（元）',line.price,'number','min="0" step="0.01"'):'';
+  const manual=line&&Object.hasOwn(state.design.prices,line.id);
+  const price=line?field('rate',manual?'手填单价（元）':'参考单价（元）',line.price,'number','min="0" max="9999999" step="0.01"'):'';
   const selectBox=(key,label,data,val)=>`<label>${label}<select data-prop="${key}">${controls(data,val)}</select></label>`;
   let obj;
   if(kind==='furn'){
     obj=getF(id);
-    el.innerHTML=furnPanel(obj)+`<section class="fields"><h4>采购</h4>${field('spec','型号 / 备注',obj.spec)}${price}${selectBox('status','采购状态',shoppingSteps.map(x=>[x,x]),obj.status)}</section>`;
+    const reference=Design.itemRate(obj);
+    const warning=Design.needsQuote(line)?'<p class="subtle warning">当前单价为零，请核实是否免购置费。</p>':'';
+    const reset=manual&&reference?`<button type="button" class="textbtn" data-restore-item>恢复参考价 ${Design.money(reference)}</button>`:'';
+    el.innerHTML=furnPanel(obj)+`<section class="fields"><h4>采购</h4>${field('spec','型号 / 备注',obj.spec)}${price}${reset}${selectBox('status','采购状态',shoppingSteps.map(x=>[x,x]),obj.status)}${warning}</section>`;
     bindFurnPanel(obj);
+    const resetBtn=el.querySelector('[data-restore-item]');
+    if(resetBtn)resetBtn.onclick=()=>mutate(()=>{delete state.design.prices[line.id];});
   }else if(kind==='room'){
     obj=state.rooms[id];
     const r=ROOMS.find(r=>r.id===id);

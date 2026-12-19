@@ -176,5 +176,64 @@ const Equipment=(()=>{
       return;
     }
   }
-  return {propose,attach,distinguish};
+  // 只改已有点位的会审数据。整组先核对再复制，不增加设备或改动已有报价。
+  function pointData(s,q){
+    const {codes,lookup,lamp,values,error}=q.pointData;
+    const info=(ask,target)=>({ask,readOnly:true,target});
+    if(error)return info(error);
+    const byCode=new Map(s.design.points.map(p=>[p.code,p]));
+    const missing=[...codes,...(lamp?[lamp]:[])].filter(code=>!byCode.has(code));
+    if(missing.length)return info('图上找不到 '+missing.join('、')+'。请核对点号，本次没有改动。');
+    const points=codes.map(code=>byCode.get(code)),p=points[0];
+    const focus={kind:'point',id:p.id},target={...focus,layer:'electric'};
+    if(points.length>1)focus.ids=points.map(pt=>pt.id);
+    const fields={height:['距地',' mm'],watts:['功率',' W']};
+    const display=(key,n)=>n==null?'待核':n+fields[key][1];
+    const label=pt=>pt.code+' · '+D.roomName(s,D.roomAt(s,pt.x,pt.y))+' · '+D.kinds[pt.kind].name;
+    if(lookup){
+      const item=s.furniture.find(f=>f.id===p.itemId);
+      const controlled=s.design.points.find(pt=>pt.id===p.controls&&pt.kind==='light');
+      const switches=s.design.points.filter(pt=>pt.kind==='switch'&&pt.controls===p.id);
+      const details=[label(p),p.group,item?'关联'+item.name+(D.linkChanged(s,p)?'，位置已变化':''):p.itemId?'关联物件已移除':'',
+        p.kind==='switch'?'控制灯位 '+(controlled?.code||'待定'):'',
+        p.kind==='light'?'关联开关 '+(switches.map(pt=>pt.code).join('、')||'待定'):'',
+        '距地 '+display('height',p.height)+' · 功率 '+display('watts',p.watts),p.note!==item?.name?p.note:''];
+      return info(details.filter(Boolean).join('\n'),target);
+    }
+    if(!D.isMeasured(s)||s.design.review||s.design.dirty)return info('请先核对比例与房间边界，原点位数据已保留。');
+    if(lamp&&p.kind!=='switch')return info('请分别指定开关和灯位编号。其他点位不记录开关控制。');
+    if(lamp&&byCode.get(lamp).kind!=='light')return info(lamp+' 并非灯位，请核对编号。');
+    const state=D.clone(s),notes=[],highlights=[];
+    const map=new Map(state.design.points.map(pt=>[pt.id,pt]));
+    for(const pt of points){
+      const copy=map.get(pt.id),changes=[];
+      if(lamp){
+        const light=byCode.get(lamp);
+        if(copy.controls===light.id)return info(pt.code+' 已关联 '+lamp+'，保留现有控制意向。',target);
+        const previous=map.get(copy.controls);
+        changes.push('控制灯位 '+(previous?.code||'待定')+' → '+lamp);
+        copy.controls=light.id;highlights.push(light.id);focus.link=light.id;
+      }
+      for(const [key,value] of Object.entries(values||{})){
+        if((copy[key]??null)===value)continue;
+        changes.push(fields[key][0]+' '+display(key,copy[key])+' → '+display(key,value));
+        copy[key]=value;
+      }
+      if(changes.length){notes.push(label(pt)+'　'+changes.join('，'));highlights.push(pt.id);}
+    }
+    if(!notes.length)return info(codes.join('、')+' 已是这些数值，点位和费用未变。',target);
+    const title=(codes.length===1?p.code:notes.length+' 处点位')+' · '+(lamp?'控制意向':'会审数据');
+    notes.push('按输入记录，保留点号、位置、设备与费用。');
+    const warnings=['请核对现场尺寸、设备铭牌和控制意向。由电气专业人员复核并出图。'];
+    if(lamp){
+      const previous=D.controls(state).unassigned.find(pt=>pt.id===p.controls);
+      if(previous)warnings.unshift(previous.code+' 将不再关联任何开关，请同时确认其控制方式。');
+      const light=byCode.get(lamp);
+      if(D.roomAt(s,p.x,p.y)?.id!==D.roomAt(s,light.x,light.y)?.id)
+        warnings.unshift(p.code+' 和 '+lamp+' 不在同一空间，请确认是否需要跨空间控制。');
+    }
+    const price=D.budget(state).total;
+    return {options:[{state,title,notes,warnings,layer:'electric',highlights,price,focus}],original:price,goal:title,request:q.text};
+  }
+  return {propose,attach,distinguish,pointData};
 })();

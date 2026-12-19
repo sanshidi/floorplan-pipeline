@@ -529,7 +529,7 @@ function roomLabelsFor(s,layer,scale,marked=null){
 function renderLabels(){
   const g=$('#gLabels');
   g.setAttribute('display',ui.layers.labels?'inline':'none');
-  g.innerHTML=roomLabelsFor(state,currentLayer,fitScale,ui.layers.power||previewMarks());
+  g.innerHTML=roomLabelsFor(state,currentLayer,Math.max(fitScale,view.s),ui.layers.power||previewMarks());
 }
 
 function renderDims(){
@@ -870,7 +870,9 @@ function applyView(){
   renderSel(); renderMeasure(); if(ready)drawOverlay();
 }
 
+let framedSelection=null;
 function fitView(){
+  framedSelection=null;
   const w=svg.clientWidth,h=svg.clientHeight,box=BOUNDS();
   if(!w||!h)return;
   const inset=w<580?54:116;
@@ -881,7 +883,37 @@ function fitView(){
   applyView();
   if(ready){renderLabels();renderDims();}
 }
+function framePreview(){
+  const sel=preview?.override;
+  if(sel?.kind==='furn'&&currentLayer!=='hard'||sel?.kind==='point'&&currentLayer==='electric')frameSelection(sel);
+}
+// 从核对表或点位表定位时，按物件真实外框及关联点位取景。普通选中和拖动保留手动缩放。
+function frameSelection(sel){
+  if(!sel||!['point','furn','room'].includes(sel.kind))return fitView();
+  const f=sel.kind==='furn'&&getF(sel.id);
+  const pt=sel.kind==='point'&&state.design.points.find(p=>p.id===sel.id);
+  const room=sel.kind==='room'&&ROOMS.find(r=>r.id===sel.id);
+  if(!f&&!pt&&!room)return fitView();
+  let [x,y,u,v]=f?Design.rect(f):room?Design.bounds(room.poly):[pt.x,pt.y,pt.x,pt.y];
+  if((f||pt)&&currentLayer==='electric')for(const p of state.design.points){
+    if(f?p.itemId!==f.id:!sel.ids?.includes(p.id)&&p.id!==sel.link&&p.id!==pt.controls&&p.controls!==pt.id)continue;
+    x=Math.min(x,p.x);u=Math.max(u,p.x);y=Math.min(y,p.y);v=Math.max(v,p.y);
+  }
+  const w=svg.clientWidth,h=svg.clientHeight;
+  const tray=$('#tray'),edge=tray.hidden?0:tray.getBoundingClientRect().right-svg.getBoundingClientRect().left;
+  const left=edge&&w-edge>210?edge+12:narrow()?52:82;
+  const top=narrow()?50:72,bottom=!preview&&w<=780?94:65;
+  const pad=pt?1050:room?200:510;
+  const scale=Math.min(.16,(w-left-16)/(u-x+pad*2),(h-top-bottom)/(v-y+pad*2));
+  if(scale<fitScale)return fitView();
+  framedSelection=sel;
+  view.s=scale;
+  view.x0=(x+u)/2-(w+left-16)/2/scale;
+  view.y0=(y+v)/2-(h+top-bottom)/2/scale;
+  applyView();renderLabels();
+}
 function zoomAt(ns, mx, my){
+  framedSelection=null;
   ns = Math.max(Math.min(.012,fitScale*.5), Math.min(2, ns));
   const px = view.x0 + mx/view.s, py = view.y0 + my/view.s;
   view.s = ns; view.x0 = px - mx/ns; view.y0 = py - my/ns; applyView();
@@ -1183,6 +1215,7 @@ svg.addEventListener('pointermove', e => {
   if (pinch){
     if (touches.size < 2) return;
     const {d, c} = pinchInfo(), ns = Math.max(Math.min(.012,fitScale*.5), Math.min(2, pinch.s * d / pinch.d));
+    framedSelection=null;
     view.s = ns; view.x0 = pinch.px - c[0]/ns; view.y0 = pinch.py - c[1]/ns; applyView();
     return;
   }
@@ -1222,6 +1255,7 @@ svg.addEventListener('pointermove', e => {
   if (drag.kind === 'pan'){
     if (!drag.moved && !far) return;
     drag.moved = true; svg.classList.add('panning');
+    framedSelection=null;
     view.x0 = drag.x0 - (e.clientX-drag.sx)/view.s; view.y0 = drag.y0 - (e.clientY-drag.sy)/view.s; applyView(); return;
   }
   if(drag.kind==='point'){
@@ -1569,7 +1603,11 @@ document.addEventListener('pointerdown', e => { const m = $('details.menu'); if 
 
 new ResizeObserver(()=>{
   if (!ready || !svg.clientWidth || !svg.clientHeight)return;
+  // 采纳后助手高度改变会触发二次适配，只保留主动定位且仍选中的目标。
+  const selected=!preview&&ui.sel&&ui.sel===framedSelection;
   fitView();
+  if(selected)frameSelection(ui.sel);
+  else framePreview();
 }).observe(svg);
 function applyRefImage(dataUrl, opacity){
   const img = document.getElementById('refBg');

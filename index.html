@@ -29,7 +29,7 @@
         <button data-action="practice"><i data-icon="scan"></i>载入带门洞的练习图</button>
         <button data-action="blank"><i data-icon="square-dashed"></i>新建空白户型</button>
         <button data-action="sample"><i data-icon="house"></i>新建三居室示例</button>
-        <button data-action="import"><i data-icon="folder-open"></i>导入方案 JSON</button>
+        <button data-action="import"><i data-icon="folder-open"></i>导入方案 JSON / ZIP</button>
         <hr>
         <button data-action="backup"><i data-icon="file-down"></i>保存可编辑副本</button>
         <button data-action="cloud"><i data-icon="share-2"></i>分享户型结构</button>
@@ -43,7 +43,7 @@
     <button class="btn outline" data-action="upload" aria-label="导入户型图"><i data-icon="upload"></i><span>导入户型图</span></button>
     <button class="btn primary" data-action="deliver"><i data-icon="package-open"></i><span>交付中心</span></button>
     <input id="imageIn" type="file" accept="image/jpeg,image/png,image/webp" hidden>
-    <input id="fileIn" type="file" accept=".json,application/json" hidden>
+    <input id="fileIn" type="file" accept=".json,application/json,.zip,application/zip,application/x-zip-compressed" hidden>
   </header>
   <main id="stage" data-layer="layout" aria-label="设计画布">
     <svg id="plan" class="tool-select" role="img" aria-label="可编辑户型平面图" font-family="-apple-system,'PingFang SC','Microsoft YaHei',sans-serif">
@@ -170,7 +170,7 @@
       <button id="fit" class="icon-btn" aria-label="适应窗口" title="适应窗口 F"><i data-icon="scan"></i></button>
     </div>
     <button id="openChat" class="floatbox" data-action="chat"><i data-icon="sparkles"></i>设计助手</button>
-    <div id="dropNotice" hidden>松开图片，开始新项目</div>
+    <div id="dropNotice" hidden>松开户型图、方案 JSON 或交付包 ZIP，新建项目</div>
   </main>
   <aside class="assistant" aria-label="设计助手">
     <div class="assistant-head">

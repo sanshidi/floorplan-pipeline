@@ -87,6 +87,11 @@ const Projects = (() => {
       if(!Object.hasOwn(MATS,info.mat))info.mat='wood';
       if(info.ceiling&&!Object.hasOwn(Design.ceilings,info.ceiling))bad();
       if(info.wallArea!=null&&(!num(info.wallArea)||info.wallArea<0))bad();
+      if(info.counterUse!==undefined){
+        const use=info.counterUse;
+        if(!plain(use)||!Number.isInteger(use.count)||use.count<0||use.count>99||
+          typeof use.devices!=='string'||use.devices.length>100)bad();
+      }
       if(info.name)info.name=String(info.name);
     }
     Design.init(s);
@@ -123,7 +128,7 @@ const Projects = (() => {
     for(const key of Object.keys(d.prices))if(!idOK(key)||!num(d.prices[key])||d.prices[key]<0)bad();
     for(const line of d.extras)if(!Object.hasOwn(Design.groups,line.group)||!num(line.price)||!num(line.qty)||line.price<0||line.qty<0)bad();
     if(!idOK(s.projectId))s.projectId=uid();
-    for(const key of ['cloudId','shareUrl','underlay','chat','imageDataUrl','refDataUrl','thumbnailDataUrl','savedAt'])delete s[key];
+    for(const key of ['cloudId','shareUrl','underlay','chat','draft','imageDataUrl','refDataUrl','thumbnailDataUrl','savedAt'])delete s[key];
     return s;
   }
   async function load(id) {
@@ -176,56 +181,149 @@ const Projects = (() => {
     document.querySelector('#saved span').textContent=label;
     document.querySelector('#saved').classList.toggle('warning',warning);
   }
-  // 两版候选仅属于本机版本记录。项目 JSON、结构分享和交付资料仍只包含采纳结果。
+  // 采纳后只把最近的一组比选放进本机版本记录，追加过调整的比选仅供回看。
   function pairKey(s){
     const last=s.design.decisions.at(-1);
     return last&&s.projectId?'pair-'+s.projectId+'-'+last.time+'-'+last.stamp:'';
   }
+  // 比选时的物件与现在可撤回的项目是两个基准。这里仅保留判断尺寸、移动、移除所需的字段。
+  function inventory(items){
+    if(!Array.isArray(items)||items.length>2000||items.some(f=>!idOK(f?.id)||!idOK(f.type)||
+      typeof f.name!=='string'||![f.cx,f.cy,f.w,f.d,f.rot].every(Number.isFinite)))return [];
+    return items.map(({id,type,name,cx,cy,w,d,rot})=>({id,type,name,cx,cy,w,d,rot}));
+  }
   function archive(s,pair){
-    if(pair.options.length!==2||![0,1].includes(pair.index)||!pairKey(s))return null;
-    return Design.clone({key:pairKey(s),chosen:pair.index,goal:pair.goal,request:pair.request,options:pair.options});
+    if(!pairKey(s))return null;
+    let source=pair;
+    while(source&&source.options.length!==2)source=source.parent;
+    if(!source||![0,1].includes(source.index))return null;
+    const {goal,request,options,index:chosen}=source;
+    const reference=inventory(source.reference??source.base?.furniture);
+    return Design.clone({key:pairKey(s),chosen,goal,request,options,reference,adjusted:source!==pair});
   }
   async function loadArchive(s){
     const id=pairKey(s);
     if(!id)return null;
     const row=await access('versions','get',id);
-    return row?.projectId===s.projectId&&row.pair?.key===id?row.pair:null;
+    if(row?.projectId!==s.projectId||row.pair?.key!==id)return null;
+    // 兼容旧比选记录，使用同一条版本中的采纳前快照。
+    return {...row.pair,reference:inventory(row.pair.reference??row.state?.furniture)};
+  }
+  const drawingLayers=['layout','hard','soft','electric'];
+  const content=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?
+    Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+  // packGeometry 每次保存都会刷新 updatedAt，现场记录的时间仍需比较。
+  const drawing=({geometry:{updatedAt,...geometry},demolished})=>content({geometry,demolished});
+  const baseContent=({geometry:{updatedAt,...geometry},...s})=>content({...s,geometry});
+  function validSelection(sel){
+    if(sel==null)return true;
+    if(!sel||typeof sel!=='object'||Array.isArray(sel))return false;
+    if(sel.kind==='all')return true;
+    if(!['furn','room','wall','point'].includes(sel.kind)||!idOK(sel.id))return false;
+    if(sel.link!==undefined&&(sel.kind!=='point'||!idOK(sel.link)))return false;
+    return sel.ids===undefined||sel.kind==='point'&&Array.isArray(sel.ids)&&sel.ids.length<=2500&&
+      sel.ids.includes(sel.id)&&sel.ids.every(idOK);
+  }
+  function readOption(s,raw){
+    const state=validate(raw.state);
+    if(state.projectId!==s.projectId||!state.geometry||typeof raw.title!=='string'||
+      !drawingLayers.includes(raw.layer)||!validSelection(raw.focus)||
+      ![raw.notes,raw.warnings,raw.highlights,raw.prompts||[]].every(a=>Array.isArray(a)&&a.every(t=>typeof t==='string')))
+      throw new Error('本机对比记录不完整，已保留当前方案。');
+    const {title,notes,warnings,highlights,focus,layer,placement,prompts}=Design.clone(raw);
+    return {state,title,notes,warnings,highlights,focus,layer,placement,prompts,price:Design.budget(state).total};
+  }
+
+  // 预览放在项目记录的独立字段，永不写入项目 state、localStorage 兜底、分享或交付文件。
+  function packDraft(preview,chat,view){
+    const levels=[];
+    for(let p=preview;p;p=p.parent){
+      const {options,index,goal,request,archived,reviews,override}=p;
+      const reference=p.reference&&inventory(p.reference);
+      levels.push({options,index,goal,request,archived,reviews,override,reference,lastView:p.lastView});
+    }
+    return Design.clone({version:1,at:Date.now(),base:baseContent(preview.base),
+      levels,view,layer:preview.layer,selection:preview.selection,chat:safeChat(chat)});
+  }
+  function unpackDraft(s,draft){
+    if(!draft||draft.version!==1||!Array.isArray(draft.levels)||!draft.levels.length||
+      !drawingLayers.includes(draft.layer)||!drawingLayers.includes(draft.view)||!Array.isArray(draft.chat))return null;
+    try{
+      if(draft.base!==baseContent(s))return null;
+      const base=Design.clone(s),original=Design.budget(base).total,plan=drawing(s);
+      const records=({design:d})=>content([d.tasks,d.defects,d.decisions]);
+      const committed=records(s);
+      const selection=draft.selection;
+      if(!validSelection(selection))return null;
+      let parent=null;
+      for(const item of draft.levels.slice().reverse()){
+        const {index,goal,request,archived,reviews,override,lastView}=item;
+        if(!Array.isArray(item.options)||![1,2].includes(item.options.length)||!Number.isInteger(index)||
+          index< -1||index>=item.options.length||archived!=null&&(![0,1].includes(archived)||item.options.length!==2)||
+          !validSelection(override)||lastView!==undefined&&!drawingLayers.includes(lastView)||
+          goal!=null&&typeof goal!=='string'||request!=null&&typeof request!=='string'||
+          reviews!=null&&(typeof reviews!=='object'||Array.isArray(reviews)||Object.entries(reviews).some(([key,list])=>
+            !['0','1','-1'].includes(key)||!Array.isArray(list)||list.some(t=>typeof t!=='string'))))return null;
+        const options=item.options.map(o=>readOption(s,o));
+        if(options.some(o=>drawing(o.state)!==plan||records(o.state)!==committed))return null;
+        const reference=item.reference&&inventory(item.reference);
+        if(item.reference!=null&&(!Array.isArray(item.reference)||reference.length!==item.reference.length))return null;
+        parent={parent,base,options,goal,request,index,archived,reviews,override,reference,original,selection,lastView,layer:draft.layer};
+      }
+      return {pair:parent,view:draft.view,chat:Design.clone(safeChat(draft.chat))};
+    }catch{return null;}
+  }
+  async function stash(preview,chat,view){
+    const id=preview.base.projectId,draft=packDraft(preview,chat,view),epoch=serial;
+    const database=await db();
+    // 只在原项目仍相同时写入同一条记录，避免后到的预览把其他页面新改的报价、现场记录或底图写回旧版。
+    return new Promise((resolve,reject)=>{
+      const tx=database.transaction('projects','readwrite'),store=tx.objectStore('projects');
+      let updated=false;
+      const req=store.get(id);
+      req.onsuccess=()=>{
+        const rec=req.result;
+        if(serial!==epoch||!rec||rec.id!==id||baseContent(rec.state)!==draft.base)return;
+        store.put({...rec,draft});
+        updated=true;
+      };
+      tx.oncomplete=()=>resolve(updated);
+      tx.onabort=tx.onerror=()=>reject(tx.error||new Error('预览暂存失败'));
+    });
+  }
+
+  function activate(rec){
+    ++serial;
+    try{
+      if(preserveActive)return status('旧档已保护，请备份',true);
+      localStorage.setItem(active,JSON.stringify({...rec.state,savedAt:rec.savedAt}));
+      status('预览已暂存');
+    }catch{status('预览在本机项目中',true);}
   }
   function recall(s,record){
     if(!record||!record.key||record.key!==pairKey(s)||![0,1].includes(record.chosen)||record.options?.length!==2)return null;
     const {chosen,goal,request}=record;
-    const options=record.options.map(raw=>{
-      const state=validate(raw.state);
-      if(state.projectId!==s.projectId||!state.geometry||typeof raw.title!=='string'||
-        !['layout','hard','soft','electric'].includes(raw.layer)||
-        ![raw.notes,raw.warnings,raw.highlights].every(a=>Array.isArray(a)&&a.every(t=>typeof t==='string')))
-        throw new Error('本机对比记录不完整，已保留当前方案。');
-      const {title,notes,warnings,highlights,focus,layer,placement,prompts}=Design.clone(raw);
-      return {state,title,notes,warnings,highlights,focus,layer,placement,prompts,price:Design.budget(state).total};
-    });
-    // 按字段比较，兼容保存时的属性顺序变化。现场信息、家居和报价必须仍与采纳当时相同。
-    const content=value=>JSON.stringify(value,(_,v)=>v&&typeof v==='object'&&!Array.isArray(v)?
-      Object.fromEntries(Object.keys(v).sort().map(k=>[k,v[k]])):v);
+    const options=record.options.map(o=>readOption(s,o));
     const body=({design,rooms,wallFinish,furniture,measures,demolished})=>{
       const {decisions,...rest}=design;
       return content({rooms,wallFinish,furniture,measures,demolished,design:rest});
     };
-    // packGeometry 在每次保存时刷新 updatedAt。只忽略这个时间戳，现场记录的时间仍参与比较。
-    const drawing=({geometry:{updatedAt,...geometry},demolished})=>content({geometry,demolished});
     const geometry=drawing(s);
     const sameDrawing=options.every(o=>drawing(o.state)===geometry);
-    const readOnly=!sameDrawing||body(s)!==body(options[chosen].state);
+    const adjusted=!!record.adjusted;
+    const readOnly=adjusted||!sameDrawing||body(s)!==body(options[chosen].state);
     if(!readOnly)for(const o of options){
       o.state.title=s.title;
       o.state.design.decisions=Design.clone(s.design.decisions);
     }
-    return {chosen,goal,request,options,readOnly,sameDrawing,base:Design.clone(s),original:Design.budget(s).total};
+    return {chosen,goal,request,options,adjusted,reference:inventory(record.reference),
+      readOnly,sameDrawing,base:Design.clone(s),original:Design.budget(s).total};
   }
   async function snapshot(s,title,pair=null) {
     const row={id:pair?.key||uid(),projectId:s.projectId,title,savedAt:Date.now(),state:Design.clone(s)};
     if(pair)row.pair=pair;
     return access('versions','put',row);
   }
-  const list=name=>access(name,'getAll').then(rows=>rows.sort((a,b)=>b.savedAt-a.savedAt));
-  return {initial,load,validate,safeUnderlay,persist,snapshot,list,status,pairKey,archive,loadArchive,recall};
+  const list=name=>access(name,'getAll').then(rows=>rows.sort((a,b)=>(b.draft?.at||b.savedAt)-(a.draft?.at||a.savedAt)));
+  return {initial,load,validate,safeUnderlay,persist,snapshot,list,status,inventory,packDraft,unpackDraft,stash,activate,pairKey,archive,loadArchive,recall};
 })();

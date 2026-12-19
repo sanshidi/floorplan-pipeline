@@ -40,7 +40,13 @@ const Design = (() => {
   ];
   const clone = o => JSON.parse(JSON.stringify(o));
   const amount = n => Math.round(n * 100) / 100;
-  const money = n => '¥' + Math.round(n).toLocaleString('zh-CN');
+  const money = n => {
+    const value=amount(n);
+    return '¥'+value.toLocaleString('zh-CN',{minimumFractionDigits:Number.isInteger(value)?0:2,maximumFractionDigits:2});
+  };
+  const itemRate = item => item.type==='desk'?Math.round(rates.desk*item.w/1200):rates[item.type]??0;
+  // 利旧可以明确免购置费。采购状态改回新购时旧报价保持原值，零元单列提醒，不能自动推断用户愿意支付的价格。
+  const needsQuote = line => line.id.startsWith('item-')&&line.status!=='利旧'&&line.price===0;
   const isMeasured = s => !!(s.geometry.source==='template' || s.geometry.calib || s.design.knownScale);
   const roomAt = (s,x,y) => s.geometry.rooms.find(r=>geometry.containsPoint(r.poly,x,y));
   const roomName = (s,r) => (r && (s.rooms[r.id]?.name || r.name)) || '未归属';
@@ -102,7 +108,7 @@ const Design = (() => {
     for (const item of s.furniture) {
       const room=roomAt(s,item.cx,item.cy);
       if(roomId&&room?.id!==roomId)continue;
-      const base=item.type==='desk'?Math.round(rates.desk*item.w/1200):rates[item.type]??0;
+      const base=itemRate(item);
       const group=builtIn.has(item.type)?'hard':appliances.has(item.type)?'equipment':'soft';
       add('item-'+item.id,group,roomName(s,room),item.name,'件',1,base,
         [`${Math.round(item.w)} × ${Math.round(item.d)} mm`,item.type==='desk'?'参考价按 1.2 m 标准桌折算':'',item.spec,item.counterId?'台下机位待核':'',item.locked?'助手锁定':''].filter(Boolean).join(' · '),item.status||'待选购');
@@ -241,6 +247,38 @@ const Design = (() => {
     });
   }
 
+  // 仅做图面筛查。使用符号的投影检查遮挡，不据此推断防护距离、安装高度或可用负荷。
+  function kitchenZone(s,r){
+    const counters=s.furniture.filter(f=>f.type==='counter'&&roomAt(s,f.cx,f.cy)?.id===r.id);
+    const blocks=clearances({...s,furniture:[]}).concat(approaches(s),
+      s.furniture.filter(f=>['ksink','stove','fridge','ovencol'].includes(f.type)).map(rect));
+    const blocked=(x,y)=>blocks.some(box=>overlap([x-100,y-100,x+100,y+100],box));
+    const onTop=(x,y)=>counters.some(f=>{
+      const rad=f.rot*Math.PI/180,c=Math.cos(rad),t=Math.sin(rad);
+      const dx=x-f.cx,dy=y-f.cy;
+      return Math.abs(dx*c+dy*t)<=f.w/2&&Math.abs(dy*c-dx*t)<=f.d/2;
+    });
+    return {counters,blocked,onTop};
+  }
+  function kitchenNeeds(s,roomId=''){
+    const rooms=usable(s).filter(r=>(!roomId||roomId===r.id)&&/厨/.test(roomName(s,r)));
+    if(!rooms.length)return [];
+    const supported=wallMounts(s);
+    return rooms.map(room=>{
+      const name=roomName(s,room),goal=s.rooms[room.id]?.counterUse;
+      const {blocked,onTop,counters}=kitchenZone(s,room);
+      const outlets=s.design.points.filter(p=>p.kind==='outlet'&&roomAt(s,p.x,p.y)?.id===room.id);
+      const conflicts=outlets.filter(p=>blocked(p.x,p.y));
+      const placed=outlets.filter(p=>!conflicts.includes(p)&&onTop(p.x,p.y)&&supported(p.x,p.y));
+      const missing=goal?Math.max(0,goal.count-placed.length):0;
+      const note=goal?name+'台面'+(goal.devices?'（'+goal.devices+'）':'')+'计划 '+goal.count+' 处普通插座，图上 '+placed.length+' 处。'+
+        (missing?'还有 '+missing+' 处待定位，未计入估算。':placed.length>goal.count?'保留多出的原有点位，请核实用途。':''):
+        placed.length?'':name+'尚未标出台面普通插座，请确认小家电和用电需求。';
+      return {room,name,goal,outlets,placed,conflicts,missing,note,hasCounter:!!counters.length,
+        attention:goal?placed.length!==goal.count:!placed.length};
+    });
+  }
+
   function linkChanged(s,pt) {
     if(!pt.itemId)return false;
     const f=s.furniture.find(f=>f.id===pt.itemId);
@@ -291,6 +329,47 @@ const Design = (() => {
     if(seats<count&&s.furniture.length)warnings.push('用餐提醒 · '+(tables.length?'餐桌旁约有 '+seats+' 把椅子':'图上还没有餐桌')+'，请确认 '+count+' 人如何一起用餐。');
     return {count,beds,places,tables,seats,missing,warnings};
   }
+  function controls(s){
+    const points=s.design.points,lamps=points.filter(p=>p.kind==='light'),switches=points.filter(p=>p.kind==='switch');
+    const byId=new Map(lamps.map(p=>[p.id,p])),used=new Set(),crossed=[],reasons=new Map();
+    let missing=0;
+    for(const sw of switches){
+      const lamp=byId.get(sw.controls);
+      if(!lamp){missing++;reasons.set(sw.id,'未关联灯位');continue;}
+      used.add(lamp.id);
+      if(roomAt(s,sw.x,sw.y)?.id!==roomAt(s,lamp.x,lamp.y)?.id){
+        crossed.push({sw,lamp});reasons.set(sw.id,'跨空间控制');
+      }
+    }
+    const unassigned=lamps.filter(p=>!used.has(p.id));
+    for(const p of unassigned)reasons.set(p.id,'未关联开关');
+    return {count:switches.length-missing,missing,unassigned,crossed,reasons};
+  }
+  // 会审清单只读当前空间的实际点位。开关与灯位可能跨房间，控制关系始终按全屋判断。
+  const pointFilters={all:'全部',height:'高度待核',watts:'设备功率待核',moved:'位置待核',control:'控制待核',crossed:'跨空间控制',
+    supply:'电源合计',...Object.fromEntries(Object.entries(kinds).map(([key,value])=>[key,value.name]))};
+  function pointReview(s,roomId='',filter='all'){
+    const room=s.geometry.rooms.find(r=>r.id===roomId);
+    const {points}=s.design;
+    const scope=room?points.filter(p=>roomAt(s,p.x,p.y)?.id===room.id):points;
+    const {reasons,crossed}=controls(s);
+    const lists={all:scope,height:[],watts:[],moved:[],control:[],supply:[],crossed:crossed.map(item=>item.sw).filter(sw=>!room||scope.includes(sw))};
+    for(const key of Object.keys(kinds))lists[key]=[];
+    for(const p of scope){
+      lists[p.kind].push(p);
+      if(p.kind==='appliance'||p.kind==='outlet')lists.supply.push(p);
+      if(p.height==null)lists.height.push(p);
+      if(p.kind==='appliance'&&p.watts==null)lists.watts.push(p);
+      if(linkChanged(s,p))lists.moved.push(p);
+      if(reasons.has(p.id))lists.control.push(p);
+    }
+    const key=Object.hasOwn(pointFilters,filter)?filter:'all';
+    const visible=lists[key],name=room?roomName(s,room):'全屋';
+    const label=key==='all'?'电路点位':pointFilters[key];
+    const codes=visible.slice(0,8).map(p=>p.code).join('、');
+    const brief=name+' · '+label+' '+visible.length+' 处'+(codes?'，'+codes+(visible.length>8?' 等':''):'')+'。';
+    return {name,label,key,lists,reasons,visible,brief};
+  }
   function issues(s) {
     const d=s.design, p=d.points, warnings=[];
     const add=(label,view,sel=null)=>warnings.push({label,view,sel});
@@ -306,7 +385,15 @@ const Design = (() => {
     if (!s.furniture.length) add('尚未布置家具与设备，电路需求可能变化。','soft');
     if (!p.length) add('尚未规划电路点位。','electric');
     if (p.some(t=>t.height==null)) add('有点位缺少安装高度，请与专业人员现场复核。','electric');
-    if (p.some(t=>t.kind==='switch'&&!p.some(l=>l.kind==='light'&&l.id===t.controls))) add('开关与灯位的控制关系待补充。','electric');
+    for(const item of kitchenNeeds(s)){
+      if((p.length||item.goal)&&item.attention)add(item.note,'electric',{kind:'room',id:item.room.id});
+      for(const pt of item.conflicts)add(pt.code+' 与厨具、设备或门口投影重叠，请核对位置。','electric',{kind:'point',id:pt.id});
+    }
+    const control=controls(s);
+    if(control.missing)add('开关与灯位的控制关系待补充。','electric');
+    for(const pt of control.unassigned)add(pt.code+' 尚未标明由哪个开关控制，请核对实际控制方式。','electric',{kind:'point',id:pt.id});
+    for(const {sw,lamp} of control.crossed)
+      add(sw.code+' 与 '+lamp.code+' 跨空间控制，请核对使用意图。','electric',{kind:'point',id:sw.id});
     if(p.some(t=>t.kind!=='light'&&isWet(roomName(s,roomAt(s,t.x,t.y)))))
       add('厨卫或阳台有用电需求，需现场核实水源、分区与防护条件。','electric');
     const supported=wallMounts(s);
@@ -334,6 +421,9 @@ const Design = (() => {
       for(const item of outstanding(s,sig))add(item.code+' · '+defectLabel(item,sig)+' · '+item.text,'tasks');
     }
     const b=budget(s);
+    for(const line of b.lines.filter(needsQuote)){
+      add(line.room+' · '+line.name+'的单价为零，采购状态为“'+line.status+'”。请核实是否免购置费。','budget',{kind:'furn',id:line.id.slice(5)});
+    }
     if (b.remaining<0) add('已列项目超出目标 '+money(-b.remaining)+'。','budget');
     return warnings;
   }
@@ -349,10 +439,61 @@ const Design = (() => {
     const g=s.geometry,d=s.design;
     const survey=hash([g.walls,g.rooms.map(r=>r.poly),g.openings,g.calib,d.height,d.review,d.dirty]);
     const layout=hash([survey,s.demolished,s.furniture.map(f=>[f.id,f.cx,f.cy,f.w,f.d,f.rot])]);
-    const electric=hash([layout,d.points]);
-    const finish=hash([survey,s.rooms,d.loss]);
+    // 台面需求属于用电会审，保留无此字段项目的历史签名和原有硬装复核状态。
+    const targets=[];
+    const finishes=Object.fromEntries(Object.entries(s.rooms).map(([id,{counterUse,...info}])=>{
+      if(counterUse)targets.push([id,counterUse]);
+      return [id,info];
+    }));
+    const electric=hash([layout,d.points,...targets]);
+    const finish=hash([survey,finishes,d.loss]);
     const buy=hash([layout,s.furniture.map(f=>[f.name,f.color,f.spec,f.status]),d.extras]);
     return {survey,layout,electric,hidden:electric,finish,buy,handover:hash([buy,electric,finish,d.prices])};
+  }
+  function addedPointNote(points){
+    const counts=new Map();
+    for(const p of points)counts.set(p.kind,(counts.get(p.kind)||0)+1);
+    return '新增 '+points.length+' 处用电需求，'+[...counts].map(([kind,n])=>kinds[kind].name+' × '+n).join('、');
+  }
+  // 在候选上连续追加时，图上数量相对同一份原方案。父分支仍保留当时的差价与目标。
+  function revisionNotes(prior,option){
+    const previous=prior.options[prior.index],before=new Set(prior.base.design.points.map(p=>p.id));
+    const added=option.state.design.points.filter(p=>!before.has(p.id));
+    const oldKitchens=new Map(kitchenNeeds(previous.state).filter(k=>k.goal).map(k=>[k.note,k.room.id]));
+    const kitchens=kitchenNeeds(option.state);
+    const priorNotes=previous.notes.map(note=>oldKitchens.has(note)?
+      kitchens.find(k=>k.room.id===oldKitchens.get(note))?.note:note);
+    const result=[];
+    let branch=prior;
+    while(branch&&branch.options.length!==2)branch=branch.parent;
+    if(branch?.options[branch.index]){
+      const delta=amount(option.price-branch.options[branch.index].price);
+      const cost=delta?'，已列费用'+(delta>0?'增加 ':'减少 ')+money(Math.abs(delta)):'，已列费用不变';
+      result.push('在方案 '+(branch.index?'B':'A')+' 上继续调整'+cost);
+    }
+    const all=[...option.notes,...priorNotes];
+    const summary=/^新增 \d+ 处用电需求，/;
+    for(const note of all){
+      if(!note||/^在方案 [AB] 上继续调整/.test(note))continue;
+      if(summary.test(note)){
+        if(added.length)result.push(addedPointNote(added));
+      }else result.push(note);
+    }
+    return [...new Set(result)];
+  }
+  // 追加调整后只沿用仍成立的提醒。被更正的控制意向、报价和台面缺口从当前快照核算。
+  function currentWarnings(s,warnings){
+    const control=controls(s),unpriced=budget(s).lines.filter(needsQuote),kitchens=kitchenNeeds(s);
+    return warnings.filter(w=>{
+      if(/^(床位初筛|用餐提醒|已列费用仍超|已列项目仍超)/.test(w))return false;
+      if(w.includes('关联点位待核对'))return s.design.points.some(p=>linkChanged(s,p));
+      if(w.includes('将不再关联任何开关'))return control.unassigned.some(p=>w.startsWith(p.code+' '));
+      if(w.includes('请确认是否需要跨空间控制'))return control.crossed.some(({sw,lamp})=>w.startsWith(sw.code+' 和 '+lamp.code+' '));
+      if(w.includes('购置费仍为零'))return unpriced.some(line=>w.startsWith(line.name+'购置费'));
+      if(w.includes('台面还有')&&w.includes('待定位'))return kitchens.some(k=>k.missing&&w.startsWith(k.name+'台面还有 '+k.missing+' '));
+      if(w.startsWith('未找到橱柜台面'))return kitchens.some(k=>k.missing&&!k.hasCounter);
+      return true;
+    });
   }
   // 只保留采纳时的事实和提醒，后续手动修改由内容签名识别。
   function recordDecision(s,option){
@@ -392,31 +533,55 @@ const Design = (() => {
   }
   const complete=(s,id,sig=signatures(s))=>s.design.tasks[id]?.stamp===sig[id]&&
     !s.design.tasks[id].recheck&&!outstanding(s,sig,id).length;
+  // 手工布置或导入的项目也能接着做。初始示例自带家具，不能算作用户已选的方案。
+  function hasWork(s){
+    const d=s.design;
+    return !!(d.decisions.length||d.defects.length||d.points.length||d.extras.length||
+      Object.keys(d.tasks).length||Object.keys(d.prices).length||!s.isSample&&s.furniture.length||
+      s.furniture.some(f=>f.locked||f.spec||f.status&&f.status!=='待选购'));
+  }
   // 从当前项目推导下一步。重进项目和导入交付包都无需依赖对话历史。
-  function checkIn(s){
+  function checkIn(s,{seen=new Set(),skipPower=false}={}){
     const d=s.design,last=d.decisions.at(-1),sig=signatures(s);
     const stale=checklist.filter(([id])=>d.tasks[id]?.stamp&&!complete(s,id,sig));
     const remaining=checklist.filter(([id])=>!complete(s,id,sig));
     const tasks=checklist.length-remaining.length;
     const b=budget(s);
-    const missing=d.points.filter(p=>p.height==null).length;
-    const moved=d.points.filter(p=>linkChanged(s,p)).length;
-    const next=remaining[0],actions=[];
-    const offer=(key,label,detail)=>actions.push({key,label,detail});
+    const {lists}=pointReview(s);
+    const moved=lists.moved.length;
+    const next=remaining[0],topics=[];
+    // 同一个清单有不同待核内容，厨房还要按空间区分。浏览记录只由调用方维护。
+    const offer=(key,label,detail,filter='',roomId='')=>{
+      const topic=[key,filter,roomId].filter(Boolean).join('-');
+      topics.push({key,label,detail,filter,roomId,topic});
+    };
     const pending=outstanding(s,sig);
     if(pending.length)offer('site','跟进 '+pending.length+' 条现场整改',pending[0].code+' · '+defectLabel(pending[0],sig)+' · '+pending[0].text);
     if(stale.length&&!pending.length)offer('site','复核变更涉及的 '+stale.length+' 个节点',stale.map(t=>t[1]).join('、')+'，已保留原备注。');
-    if(moved)offer('electric-list','重新核对 '+moved+' 处关联点位','部分家具已移动或移除，点位仍保留在原处。');
+    if(moved)offer('electric-list','重新核对 '+moved+' 处关联点位','部分家具已移动或移除，点位仍保留在原处。','moved');
     if(b.remaining<0)offer('budget','查看超出的 '+money(-b.remaining),'这是已列项目与目标预算的差额。');
+    const unpriced=b.lines.filter(needsQuote);
+    if(unpriced.length)offer('quote-check','核对 '+unpriced.length+' 件零元物件',unpriced[0].room+'的'+unpriced[0].name+'未标为利旧，需核实单价。','待核价');
     const spatial=issues(s).find(i=>['soft','layout','base'].includes(i.view));
     if(spatial)offer('deliver','查看平面待确认项',spatial.label);
-    if(!d.points.length)offer('auto-points','按家具位置补齐电路需求','先预览灯位、开关、插座和网络口，再决定是否采纳。');
-    else if(!moved&&missing)offer('electric-list','核对 '+missing+' 处安装高度','点选编号定位，和电气专业人员确认点位、设备及控制关系。');
-    if(!pending.length&&!stale.length&&next)offer('site','下一步 · '+next[1],next[2]);
+    if(!d.points.length&&!skipPower)offer('auto-points','按家具位置试排电路需求','先预览灯位、开关、插座和网络口，再决定是否采纳。');
+    if(lists.control.length)offer('electric-list','核对 '+lists.control.length+' 处灯控关系','检查未关联的开关、灯位和跨空间控制。','control');
+    if(lists.height.length)offer('electric-list','核对 '+lists.height.length+' 处安装高度','点编号可定位到图上。按现场实测值填写，未确定的先留空。','height');
+    if(lists.watts.length)offer('electric-list','核对 '+lists.watts.length+' 处设备功率','请按设备铭牌填写，供电条件和回路由电气专业人员核实。','watts');
+    for(const k of kitchenNeeds(s)){
+      if(!(d.points.length||k.goal)||!(k.attention||k.conflicts.length))continue;
+      const detail=k.conflicts.length?k.conflicts.map(p=>p.code).join('、')+' 与厨具、设备或门口投影重叠，请核实位置。':k.note;
+      offer('electric-list','核对'+k.name+'台面用电',detail,'outlet',k.room.id);
+    }
+    if(b.ready)offer('materials','核对硬装选材','逐间确认地面、墙面与顶面，墙面可按现场净量调整。');
+    const shopping=b.lines.filter(l=>l.status==='待选购');
+    if(shopping.length)offer('shopping','查看 '+shopping.length+' 件待选购物件','按品类核对尺寸、单价和进场条件。浏览不会更改采购状态。','待选购');
     if(!(b.remaining<0))offer('budget','核对费用与报价','已列 '+b.lines.length+' 项，可以改价或补录人工、运费等费用。');
-    if(!next)offer('deliver','整理交付资料','现场记录已经全部勾选，仍需核对专业图纸及签字文件。');
-    return {last,changed:!!last&&last.stamp!==sig.handover,b,tasks,actions:actions.slice(0,3)};
+    if(!pending.length&&!stale.length&&next)offer('site','现场跟进 · '+next[1],next[2]);
+    if(!next&&!spatial)offer('deliver','整理交付资料','现场记录已经全部勾选，仍需核对专业图纸及签字文件。');
+    const unseen=topics.filter(a=>!seen.has(a.topic));
+    return {last,changed:!!last&&last.stamp!==sig.handover,b,tasks,topics,unseen,actions:(unseen.length?unseen:topics).slice(0,3)};
   }
-  return {init,clone,amount,money,kinds,themes,ceilings,rates,appliances,groups,checklist,budget,roomBudget,majorCosts,household,living,issues,
-    defectStates,defectLabel,outstanding,saveDefect,rect,overlap,canCover,underCounter,collides,spaceConflicts,wallMounts,linkChanged,obstructsSlide,approaches,clearances,fits,labelPosition,roomAt,roomName,usable,totalArea,perimeter,bounds,isMeasured,isWet,point,signatures,complete,checkIn,recordDecision};
+  return {init,clone,amount,money,kinds,themes,ceilings,rates,itemRate,needsQuote,appliances,groups,checklist,budget,roomBudget,majorCosts,household,living,controls,kitchenZone,kitchenNeeds,pointFilters,pointReview,issues,
+    defectStates,defectLabel,outstanding,saveDefect,rect,overlap,canCover,underCounter,collides,spaceConflicts,wallMounts,linkChanged,obstructsSlide,approaches,clearances,fits,labelPosition,roomAt,roomName,usable,totalArea,perimeter,bounds,isMeasured,isWet,point,signatures,complete,hasWork,checkIn,addedPointNote,revisionNotes,currentWarnings,recordDecision};
 })();

@@ -6,9 +6,10 @@ const Delivery=(()=>{
   const colors={hard:'#1a755c',electric:'#d69a52',soft:'#94bba7',equipment:'#7994b2',other:'#b8bcb6'};
   const caveat='本方案用于设计沟通和现场复核。图纸、点位与参考价不可直接用于施工或结算。';
   const assumptions='地面含设定损耗，墙面默认按周长乘层高估算，未扣门窗或开放边。电路按需求点计费，未核算配电与线管工程量。拆除、防水、人工、运费等需按实际报价另列。';
-  let tab='overview',group='',costRoom='',exporting=false;
+  let tab='overview',group='',costRoom='',shopStatus='',shopGroup='',exporting=false;
   // 仅在本次交付窗口内共享选择，切换标签或从 CAD 返回不会丢失。关闭后不写回项目。
   let cadProject=null;
+  let pointRoom='',pointFilter='all',tour=null;
   const includeCad=()=>cadProject===state&&Cad.ready(state);
   const packageLabel=()=>includeCad()?'下载含 CAD 的交付包':'下载交付包';
   const price=n=>Number(n).toLocaleString('zh-CN',{minimumFractionDigits:2,maximumFractionDigits:2});
@@ -17,8 +18,8 @@ const Delivery=(()=>{
   const itemLines=b=>b.lines.filter(l=>l.id.startsWith('item-'));
   const itemByLine=(s,l)=>s.furniture.find(f=>f.id===l.id.slice(5));
   const nameOf=(s,x,y)=>D.roomName(s,D.roomAt(s,x,y));
-  function pointRows(s){
-    return s.design.points.map(p=>{
+  function pointRows(s,points=s.design.points){
+    return points.map(p=>{
       const f=s.furniture.find(f=>f.id===p.itemId);
       const light=s.design.points.find(l=>p.controls===l.id&&l.kind==='light');
       return [p.code,nameOf(s,p.x,p.y),D.kinds[p.kind].name,p.group,Math.round(p.x),Math.round(p.y),
@@ -97,13 +98,80 @@ const Delivery=(()=>{
         known.length?D.amount(known.reduce((v,p)=>v+p.watts,0))+' W':'未填'];
     });
   }
-  function power(s){
-    if(!s.design.points.length)return notice('还没有用电点位，先根据房间与家具生成用电需求。','<button class="btn primary" data-auto-power>规划用电需求</button>');
-    const grouped=groupRows(s);
-    return `<div class="row wrap data-heading"><h3>${s.design.points.length} 处需求 · ${grouped.length} 个分组意向</h3><div class="flex"></div><button data-auto-power class="btn outline">补齐基础点位</button></div>
-      <p class="subtle">选择编号在图上定位，修改分组、安装高度、设备功率和开关控制。图上虚线是控制关系。实际回路、保护和供电条件由电气专业人员复核。</p>
-      <details class="groups"><summary>查看分组和已填设备功率</summary>${grouped.map(([g,codes,count,value])=>`<div><span>${esc(g)} · ${esc(codes)}</span><span>已填 ${count}　${esc(value)}</span></div>`).join('')}</details>
-      ${table(['编号','空间','类型','分组意向','距地 mm','功率 W','控制','关联 / 备注'],pointRows(s).map((r,i)=>`<tr><td>${jump('point',s.design.points[i].id,r[0])}</td>${[r[1],r[2],r[3],r[6],r[7]===''?'—':r[7],r[8]||'—',[...new Set(r.slice(9).filter(Boolean))].join(' · ')||'—'].map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join(''))}`;
+  function kitchenPanel(item,expanded){
+    const {name,room,goal,note,placed,outlets,hasCounter}=item;
+    const total=goal?.count??'';
+    const heading=note||name+'台面已有 '+placed.length+' 处普通插座，按使用习惯核对数量。';
+    if(!expanded)return `<div class="counter-callout"><span>${esc(heading)}</span>
+      <button type="button" class="textbtn" data-counter-room="${esc(room.id)}">核对台面用电 ${icon('arrow-right')}</button></div>`;
+    const summary=hasCounter?'图上台面区域内有 '+placed.length+' 处'+(placed.length?'（'+placed.map(p=>p.code).join('、')+'）':'')+'，本房间共有 '+outlets.length+' 处普通插座。':
+      '当前还没有橱柜台面。可以先记录需求，核实位置后再试排。';
+    return `<form class="counter-use" data-counter-use="${esc(room.id)}">
+      <strong>台面上会用哪些小家电？</strong>
+      <p>${esc(summary)}${goal&&item.missing?'仍有 '+item.missing+' 处待定位。':''}</p>
+      <div class="counter-fields">
+        <label>常用小家电（选填）<input name="devices" maxlength="100" placeholder="如电饭煲、咖啡机" value="${esc(goal?.devices||'')}"></label>
+        <label>插座总数<input name="count" type="number" min="0" max="99" inputmode="numeric" required placeholder="几处" value="${total}"></label>
+        <button type="submit" class="btn primary">预览需求</button>
+      </div>
+      <small>只在已画出的台面范围试排缺少的插座。保留原点位，用途不计家电费，不推算功率。</small>
+    </form>`;
+  }
+  function power(s,b,readOnly=false){
+    const kitchens=['all','outlet','supply'].includes(pointFilter)?D.kitchenNeeds(s,pointRoom):[];
+    if(!s.design.points.length&&!kitchens.some(k=>k.goal||pointRoom))return notice('还没有用电点位，先根据房间与家具生成用电需求。',readOnly?'':'<button class="btn primary" data-auto-power>规划用电需求</button>');
+    const {name,label,key,lists,visible,reasons}=D.pointReview(s,pointRoom,pointFilter);
+    const grouped=groupRows({design:{points:visible}});
+    const rooms=[['','全屋'],...s.geometry.rooms.map(r=>[r.id,D.roomName(s,r)])];
+    const filters=Object.entries(D.pointFilters).map(([id,text])=>[id,text+' · '+lists[id].length]);
+    const help=readOnly?'点编号查看位置，采纳后可编辑属性。':'点编号可定位并修改属性。';
+    const rows=pointRows(s,visible).map((r,i)=>{
+      const p=visible[i],code=readOnly?
+        `<button class="link-btn" data-preview-point="${esc(p.id)}" title="在图上定位">${esc(p.code)}${icon('arrow-up-right')}</button>`:jump('point',p.id,p.code);
+      const links=p.kind==='light'?s.design.points.filter(x=>x.kind==='switch'&&x.controls===p.id).map(x=>x.code).join('、'):r[8];
+      const hint=[reasons.get(p.id),D.linkChanged(s,p)?'位置待核':''].filter(Boolean).join(' · ');
+      const detail=[...new Set(r.slice(9).filter(Boolean))].join(' · ');
+      const watts=r[7]!==''?r[7]+' W':p.kind==='appliance'?'待核':'';
+      return `<tr><td>${code}</td><td>${esc(r[1])}</td><td>${esc(r[2])}</td><td>${esc(r[3])}</td>
+        <td>${r[6]==='待核'?'待核':esc(r[6])+' mm'}</td>
+        <td${watts?'':' class="no-value"'}>${esc(watts||'—')}</td>
+        <td data-relation="${p.kind==='light'?'受控于':'控制'}"${links?'':' class="no-value"'}>${esc(links||'—')}</td>
+        <td class="point-detail${detail||hint?'':' no-value'}">${esc(detail||(!hint?'—':''))}${hint?`<small class="warning">${esc(hint)}</small>`:''}</td></tr>`;
+    }).join('');
+    return `<div class="power-summary">
+      <div class="row wrap data-heading"><h3>${esc(name)} · ${esc(label)} ${visible.length} 处</h3><div class="flex"></div>
+        ${readOnly?'':'<button data-auto-power class="textbtn">补齐全屋点位</button>'}</div>
+      <div class="power-filters"><label>空间<select data-point-room aria-label="按空间筛选点位">${controls(rooms,pointRoom)}</select></label>
+        <label>核对内容<select data-point-filter aria-label="按核对内容筛选点位">${controls(filters,key)}</select></label></div>
+      ${kitchens.map(item=>kitchenPanel(item,!!pointRoom&&key==='outlet')).join('')}
+      <p class="subtle">${help}虚线表示开关控制，实际回路、保护及供电条件须由电气专业人员复核。</p>
+      ${grouped.length?`<details class="groups"><summary>当前 ${grouped.length} 个分组和已填功率</summary>${grouped.map(([g,codes,count,value])=>`<div><span>${esc(g)} · ${esc(codes)}</span><span>已填 ${count}　${esc(value)}</span></div>`).join('')}</details>`:''}</div>
+      ${rows?table(['编号','空间','类型','分组意向','距地','功率','开关 / 灯位','关联 / 备注'],rows):notice('没有符合条件的点位。可更换空间或核对内容。')}`;
+  }
+  function bindPointFilters(){
+    const room=$('[data-point-room]'),filter=$('[data-point-filter]');
+    if(!room||!filter)return;
+    for(const link of all('[data-counter-room]'))link.onclick=()=>points(link.dataset.counterRoom,'outlet');
+    for(const form of all('[data-counter-use]'))form.onsubmit=e=>{
+      e.preventDefault();
+      const id=form.dataset.counterUse,count=form.elements.namedItem('count').valueAsNumber;
+      if(!form.reportValidity()||!Number.isInteger(count))return;
+      const devices=form.elements.namedItem('devices').value.trim();
+      closeDialog();
+      submitGoal('这里台面共需 '+count+' 个普通插座',{selection:{kind:'room',id},counterDevices:devices}).catch(notifyError);
+    };
+    room.onchange=filter.onchange=()=>{
+      pointRoom=room.value;pointFilter=filter.value;
+      if(preview)points(pointRoom,pointFilter);
+      else refresh(true);
+    };
+  }
+  function points(roomId='',filter='all'){
+    if(!preview)return open('electric',roomId,filter);
+    pointRoom=roomId;pointFilter=filter;
+    previewList('电路点位',power(state,null,true),'筛选只作用于本次查看。需要调整时，可直接告诉我点号与实测值。');
+    bindPointFilters();
+    for(const button of all('[data-preview-point]'))button.onclick=()=>inspectEvidence({kind:'point',layer:'electric',id:button.dataset.previewPoint}).catch(notifyError);
   }
   function finishes(s,b){
     if(!s.geometry.rooms.length)return notice('先让墙线形成闭合空间，再选择材料。',actionBtn('correct','返回核对墙体'));
@@ -111,14 +179,49 @@ const Delivery=(()=>{
       <p class="subtle">点空间名称修改材料和墙面净量。未手填净量时，按周长 × 层高估算。飘窗台单列。</p>
       ${table(['空间','净面积 ㎡','地面','含损耗 ㎡','墙面','墙面 ㎡','顶面'],finishRows(s,b).map((r,i)=>`<tr><td>${jump('room',s.geometry.rooms[i].id,r[0])}</td>${r.slice(1).map(v=>`<td>${esc(v)}</td>`).join('')}</tr>`).join(''))}`;
   }
-  function shopping(s,b){
-    const rows=itemLines(b);
-    if(!rows.length)return notice('家具与设备清单会随平面布置更新。','<button class="btn outline" data-library>打开家具库</button>');
-    return `<h3 class="data-heading">家具与设备 · ${rows.length} 件</h3><p class="subtle">包含固定厨卫、成品家具和家电。点品名调整规格和价格，右侧直接登记采购状态。利旧项目请手填实际费用。</p>
-      ${table(['品名','空间','规格与备注','参考价（元）','采购状态'],rows.map(l=>{
+  function shopping(s,b,readOnly=false){
+    const allItems=itemLines(b);
+    if(!allItems.length)return notice('家具与设备清单会随平面布置更新。',readOnly?'':'<button class="btn outline" data-library>打开家具库</button>');
+    const {items,visible:rows,unpriced,label,visibleValue}=Brief.purchase(s,b,shopGroup,shopStatus);
+    const groups=[['','全部 · '+allItems.length],...['soft','equipment','hard'].map(key=>[key,
+      (key==='hard'?'固定厨卫':D.groups[key])+' · '+allItems.filter(l=>l.group===key).length])];
+    const options=[['','全部 · '+items.length],...shoppingSteps.map(status=>[status,status+' · '+items.filter(l=>l.status===status).length])];
+    if(unpriced.length||shopStatus==='待核价')options.push(['待核价','待核价 · '+unpriced.length]);
+    const help=readOnly?'预览中的物件可以点名称定位，采纳后再登记采购状态。':'点品名修改规格和单价，右侧登记采购状态。';
+    return `<div class="data-heading row wrap purchase-summary"><h3>${esc(label)} · ${visibleValue}</h3>
+      <div class="purchase-filters">
+        <label>品类<select aria-label="按采购品类筛选" data-shop-group>${controls(groups,shopGroup)}</select></label>
+        <label>状态<select aria-label="按采购状态筛选" data-shop-filter>${controls(options,shopStatus)}</select></label>
+      </div></div>
+      <p class="subtle">${shopGroup==='hard'?'只列固定厨卫物件，地墙顶另见硬装选材。':''}${help}状态变动保留原单价。</p>
+      ${unpriced.length?`<div class="caveat">${unpriced.length} 件物件单价为零，尚未标为利旧。请核实是否免购置费。${shopStatus!=='待核价'?'<button type="button" class="textbtn" data-check-rate>只看待核价</button>':''}</div>`:''}
+      ${!rows.length?notice(shopStatus==='待核价'?'当前品类没有需要核对的零元物件。':'没有符合条件的物件。可切换品类和状态查看。'):table(['品名','空间','规格与备注','单价（元）','采购状态'],rows.map(l=>{
         const f=itemByLine(s,l),asset=assetFor(f);
-        return `<tr><td><div class="row">${asset?`<img width="36" height="36" alt="" src="${StudioFiles.url('./assets/items/'+asset.key+'.webp')}">`:''}${jump('furn',f.id,l.name)}</div></td><td>${esc(l.room)}</td><td>${esc(l.detail)}</td><td>${price(l.price)}</td><td><select aria-label="${esc(l.room+l.name)}采购状态" data-shop="${esc(f.id)}">${controls(shoppingSteps.map(v=>[v,v]),l.status)}</select></td></tr>`;
+        const link=readOnly?`<button class="link-btn" data-preview-item="${esc(f.id)}" title="回到图上定位">${esc(l.name)}${icon('arrow-up-right')}</button>`:jump('furn',f.id,l.name);
+        const reference=D.itemRate(f);
+        const quote=D.needsQuote(l)?`<small class="warning">零元待核价${!readOnly&&reference?` <button type="button" class="textbtn" data-restore-rate="${esc(l.id)}" aria-label="${esc(l.room+l.name)}恢复参考价 ${price(reference)} 元">恢复 ¥${price(reference)}</button>`:''}</small>`:'';
+        const status=readOnly?esc(l.status):`<select aria-label="${esc(l.room+l.name)}采购状态" data-shop="${esc(f.id)}">${controls(shoppingSteps.map(v=>[v,v]),l.status)}</select>`;
+        return `<tr><td><div class="row">${asset?`<img width="36" height="36" alt="" src="${StudioFiles.url('./assets/items/'+asset.key+'.webp')}">`:''}${link}</div></td><td class="purchase-room">${esc(l.room)}</td><td class="purchase-spec">${esc(l.detail)}${quote}</td><td class="purchase-price">${price(l.price)}</td><td class="purchase-status">${status}</td></tr>`;
       }).join(''))}`;
+  }
+  function previewList(title,content,tip){
+    const option=preview.options[preview.index];
+    const caption=!option?'原方案':preview.options.length>1?'方案 '+optionLetter(preview.index)+' · 未采纳':'调整后 · 未采纳';
+    dialog(title+' · '+caption,`<div id="deliveryContent">${content}</div>
+      <div class="delivery-footer"><span>${tip}</span>${actionBtn('close','返回方案','','btn primary')}</div>`,true);
+  }
+  function purchases(filter='',category=''){
+    if(!preview)return open('soft','',filter,category);
+    shopStatus=filter;shopGroup=category;
+    previewList('采购清单',shopping(state,D.budget(state),true),'统计当前筛选的物件。整屋补录费用、点位和面层另计。');
+    bindPurchaseFilters((status,category)=>purchases(status,category));
+    for(const button of all('[data-preview-item]'))button.onclick=()=>inspectEvidence({kind:'furn',layer:'soft',id:button.dataset.previewItem}).catch(notifyError);
+  }
+  function bindPurchaseFilters(update){
+    const status=$('[data-shop-filter]'),category=$('[data-shop-group]'),unpriced=$('[data-check-rate]');
+    if(status)status.onchange=()=>update(status.value,shopGroup);
+    if(category)category.onchange=()=>update(shopStatus,category.value);
+    if(unpriced)unpriced.onclick=()=>update('待核价',shopGroup);
   }
   function costs(s,b){
     if(costRoom)b=D.roomBudget(s,costRoom);
@@ -145,6 +248,19 @@ const Delivery=(()=>{
           <input aria-label="${title}记录" maxlength="350" placeholder="记录现场情况、整改和复验结果" value="${esc(t.note)}" data-task-field="note" data-task-id="${id}"></div></div>`;
       }).join('')}</div>`;
   }
+  // 首页、对话和“下一项”共享清单范围。长说明留给读屏和悬浮提示。
+  function reviewStep(step,next){
+    const page={site:'tasks',deliver:'overview',budget:'budget',materials:'hard',shopping:'soft','quote-check':'soft','electric-list':'electric'};
+    const name=next&&({height:'安装高度',control:'灯控关系',moved:'点位位置',watts:'设备功率',outlet:'台面用电',
+      '待核价':'零元核价','待选购':'待选购物件'})[next.filter];
+    const label=next?'下一项 · '+(name||tabs[page[next.key]]||'试排电路'):'查看汇总';
+    open(page[step.key],step.roomId,step.filter,'',{revision,label,title:next?'下一项 · '+next.label:label});
+  }
+  function tourButton(){
+    if(!tour)return '';
+    const {label,title}=tour.revision===revision?tour:{label:'按修改继续',title:'按修改后的项目重新核对'};
+    return `<button type="button" class="next-review" data-action="next-review" title="${esc(title)}" aria-label="${esc(title)}"><span>${esc(label)}</span>${icon('arrow-right')}</button>`;
+  }
   function refresh(reset=false){
     const scroll=$('#deliveryContent')?.scrollTop||0;
     const b=D.budget(state);
@@ -156,23 +272,29 @@ const Delivery=(()=>{
       <div class="delivery-footer"><span>含项目需求和备注，不含原图与聊天历史。${caveat}</span>
         <button class="btn outline" data-export="png">${icon('image')}导出${is3D()?'3D':layerNames[currentLayer]}图</button>
         <button class="btn primary" data-export="zip" ${exporting?'disabled':''}>${icon('download')}${exporting?'生成中…':packageLabel()}</button>
-      </div>`,true);
+      </div>`,true,tourButton());
     if(!reset)$('#deliveryContent').scrollTop=scroll;
     $('.delivery-tabs .on')?.scrollIntoView({block:'nearest',inline:'nearest'});
     bind();
   }
-  function open(next='overview',roomId=''){
+  function open(next='overview',roomId='',filter='',category='',review=null){
     if(preview)return toast('请先采纳或放弃预览');
     if(!modal.open||cadProject!==state)cadProject=null;
-    tab=next;group='';costRoom=state.geometry.rooms.some(r=>r.id===roomId)?roomId:'';closeDrawers();refresh(true);
+    tab=next;group='';tour=review;
+    const scope=state.geometry.rooms.some(r=>r.id===roomId)?roomId:'';
+    shopStatus=tab==='soft'?filter:'';shopGroup=tab==='soft'?category:'';
+    costRoom=tab==='budget'?scope:'';
+    pointRoom=tab==='electric'?scope:'';pointFilter=tab==='electric'&&filter?filter:'all';
+    closeDrawers();refresh(true);
   }
   async function locate(view,sel){
     closeDialog();
+    if(view==='budget'&&sel?.kind==='furn')view='soft';
     if(view==='budget'||view==='tasks')return open(view);
     await changeLayer(view==='base'?'layout':view);
     if(view==='base')return drawer('build');
     if(sel){
-      select(sel);drawer('properties');
+      select(sel);drawer('properties');frameSelection(sel);
     }else if(view==='electric')drawer('electric');
     else if(view==='soft')drawer('items');
     else if(view==='layout')reviewSpaces();
@@ -201,11 +323,23 @@ const Delivery=(()=>{
     all('[data-delivery]').forEach(b=>b.onclick=()=>open(b.dataset.delivery));
     all('[data-cost-group]').forEach(b=>b.onclick=()=>{tab='budget';group=b.dataset.costGroup;refresh(true);});
     all('[data-issue]').forEach(b=>b.onclick=()=>{
-      const issue=D.issues(state)[+b.dataset.issue];locate(issue.view,issue.sel);
+      const issue=D.issues(state)[+b.dataset.issue];
+      if(issue.view==='electric'&&issue.sel?.kind==='room')return points(issue.sel.id,'outlet');
+      locate(issue.view,issue.sel);
     });
     all('[data-locate]').forEach(b=>b.onclick=()=>locate(({point:'electric',room:'hard',furn:'soft'})[b.dataset.locate],{kind:b.dataset.locate,id:b.dataset.id}));
     all('[data-library]').forEach(b=>b.onclick=()=>locate('soft'));
     all('[data-auto-power]').forEach(b=>b.onclick=()=>{closeDialog();submitGoal('根据家具规划全屋电路');});
+    bindPointFilters();
+    bindPurchaseFilters((status,category)=>{shopStatus=status;shopGroup=category;refresh(true);});
+    all('[data-restore-rate]').forEach(button=>button.onclick=()=>{
+      const id=button.dataset.restoreRate;
+      const line=D.budget(state).lines.find(l=>l.id===id);
+      if(!line||!D.needsQuote(line)||!D.itemRate(itemByLine(state,line)))return;
+      mutate(()=>{delete state.design.prices[id];});
+      refresh();
+      toast(line.name+'已恢复参考价 '+D.money(D.itemRate(itemByLine(state,line)))+'，可撤销。');
+    });
     if($('#costRoom'))$('#costRoom').onchange=e=>{costRoom=e.target.value;refresh(true);};
     all('[data-add-fee]').forEach(b=>b.onclick=addFee);
     all('[data-report-issue]').forEach(b=>b.onclick=()=>Site.edit());
@@ -228,6 +362,10 @@ const Delivery=(()=>{
         if(task)Object.assign(d.tasks[task]||={}, {stamp:input.checked?D.signatures(state)[task]:'',recheck:false,time:input.checked?Date.now():null});
         if(taskId)(d.tasks[taskId]||={})[taskField]=input.value.trim();
       });
+      if(tour&&(taskId||rate)){
+        const button=$('.next-review');
+        if(button)button.outerHTML=tourButton();
+      }
       if(rate){
         // 原地更新当前费用，Tab 和鼠标都可以直接跳到下一行。
         const lines=D.roomBudget(state,costRoom).lines.filter(l=>!group||l.group===group);
@@ -236,6 +374,13 @@ const Delivery=(()=>{
         input.value=line.price;
         input.closest('td').nextElementSibling.textContent=price(line.cost);
         $('#deliveryContent .data-heading h3').textContent=(D.groups[group]||'已列项目')+'　¥'+price(lines.reduce((sum,l)=>sum+l.cost,0));
+      }else if(shop){
+        // 更新筛选数量后保留列表位置。筛选中的一行移走时，焦点移到同一行号或筛选器。
+        const left=input.closest('.table-wrap').scrollLeft,index=all('[data-shop]').indexOf(input);
+        refresh();
+        const list=all('[data-shop]'),next=list[Math.min(index,list.length-1)];
+        if(next)next.closest('.table-wrap').scrollLeft=left;
+        (next||$('[data-shop-filter]'))?.focus({preventScroll:true});
       }else if(task)refresh();
     });
     all('[data-export]').forEach(b=>b.onclick=()=>{
@@ -253,6 +398,7 @@ const Delivery=(()=>{
   const filename=s=>s.title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'-').slice(0,60)||'间序';
   function planFile(s,include=false){
     const copy=D.clone(s);
+    delete copy.draft;
     if(include)copy.underlay=Projects.safeUnderlay(imageRef);
     else{
       delete copy.design.pending;
@@ -267,8 +413,7 @@ const Delivery=(()=>{
     const s=JSON.parse(snap());
     const isReady=Cad.ready(s);
     const incomplete=Cad.needsReview(s);
-    const power=s.design.points.length,controls=s.design.points.filter(p=>p.kind==='switch'&&
-      s.design.points.some(l=>l.kind==='light'&&l.id===p.controls)).length;
+    const power=s.design.points.length,controls=D.controls(s).count;
     dialog('CAD 会审底图',`<div class="dialog-content fields cad-dialog">
       <div class="cad-meta"><b>DXF 2007</b><span>模型空间 · 1:1 · 毫米</span></div>
       <p>供设计师和电气专业人员继续核图。导出墙和门窗、家具与设备的占地外框，点号可与交付清单对应。</p>
@@ -371,7 +516,7 @@ const Delivery=(()=>{
       <h2>已列费用　¥${price(b.total)}</h2><p>${Object.entries(b.byGroup).map(([k,v])=>D.groups[k]+' ¥'+price(v)).join('　')}</p>
       <p>${b.remaining==null?'尚未设定目标预算':'目标 '+D.money(s.design.target)+'，'+(b.remaining<0?'超出':'剩余')+' ¥'+price(Math.abs(b.remaining))}</p>
       <p>层高 ${s.design.height} mm，地面损耗 ${s.design.loss}%。${assumptions}</p>
-      <p><small>可用浏览器打印为 PDF。导入附带的 plan.json 可继续编辑。包内含已采纳的需求摘要、价格与现场备注，不含原始图片和对话历史。</small></p>
+      <p><small>可用浏览器打印为 PDF。导入原始交付 ZIP 或其中的 plan.json 可继续编辑。包内含已采纳的需求摘要、价格与现场备注，不含原始图片和对话历史。</small></p>
       ${withCad?'<p><b>随附 CAD 会审底图</b>　图纸/会审底图.dxf 为 1:1 毫米制。请核对 1000 mm 校核段，点位对应电路需求表的 X、−Y。虚线 E-CONTROL 表示开关控制，实际布线需另行设计。</p>':''}
       ${decisionNotes(s,true)}
       ${page('需求核对',htmlTable([['项目','当前图纸','判断依据和复核内容','提示'],...evidence])+
@@ -416,6 +561,6 @@ const Delivery=(()=>{
       }
     }
   }
-  return {open,backup,cad,onePlan,reports,groupRows,csv,report,planFile};
+  return {open,points,purchases,reviewStep,backup,cad,onePlan,reports,groupRows,csv,report,planFile};
 })();
 function renderPlanPngBlob(){return Delivery.onePlan(currentLayer);}
